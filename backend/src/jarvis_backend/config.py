@@ -10,7 +10,6 @@ class Settings(BaseSettings):
     port: int = 8000
 
     ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen2.5-coder:14b"
 
     # Phase 2+: filesystem sandboxing. Empty by default, unused until actions land.
     whitelisted_folders: list[str] = []

@@ -6,10 +6,10 @@ import httpx
 from jarvis_backend.config import settings
 
 
-async def stream_chat(messages: list[dict]) -> AsyncIterator[str]:
+async def stream_chat(messages: list[dict], model: str) -> AsyncIterator[str]:
     """Stream a chat completion from the local Ollama server, token by token."""
     payload = {
-        "model": settings.ollama_model,
+        "model": model,
         "messages": messages,
         "stream": True,
     }
