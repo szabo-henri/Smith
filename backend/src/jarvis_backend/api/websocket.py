@@ -87,6 +87,10 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
     by per-project consent), looping back to Ollama with the tool results
     until it produces a plain-text answer.
     """
+    # (assistant_index, tool_index) pairs for rounds where the user denied
+    # consent — scrubbed from `messages` once the turn ends (see below).
+    denied_rounds: list[tuple[int, int]] = []
+
     for round_index in range(MAX_TOOL_ROUNDS):
         tool_calls: list[dict] | None = None
         assistant_text = ""
@@ -112,14 +116,20 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
 
         if not tool_calls:
             messages.append({"role": "assistant", "content": assistant_text})
+            _scrub_denied_rounds(messages, denied_rounds)
             return
 
+        assistant_index = len(messages)
         messages.append({"role": "assistant", "content": assistant_text, "tool_calls": tool_calls})
 
         for call in tool_calls:
-            result = await _execute_tool_call(websocket, call, session_id)
+            tool_index = len(messages)
+            result, denied = await _execute_tool_call(websocket, call, session_id)
             messages.append({"role": "tool", "content": json.dumps(result)})
+            if denied:
+                denied_rounds.append((assistant_index, tool_index))
 
+    _scrub_denied_rounds(messages, denied_rounds)
     await websocket.send_json(
         {
             "type": "token",
@@ -128,11 +138,36 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
     )
 
 
-async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) -> dict:
+def _scrub_denied_rounds(messages: list[dict], denied_rounds: list[tuple[int, int]]) -> None:
+    """Drops the assistant tool-call + tool-result message pairs produced by
+    a user-denied consent request from the *persisted* conversation history.
+
+    A denial is scoped to the attempt it answered, not to the project for
+    the rest of the session (see actions/consent.py — there's no "denied"
+    state stored anywhere, only granted projects). But leaving the denied
+    round in `messages` still biases later turns in practice: the model can
+    see its own prior tool_calls/tool/apology exchange and, on a plain
+    repeat of the same request, sometimes echoes that old refusal instead of
+    attempting the call again — confirmed against the local model, roughly
+    1 in 4 retries. Removing the pair once this turn is done (the model has
+    already used it to answer *this* message) means a later, distinct user
+    message always reaches _execute_tool_call with a clean slate and a real
+    consent_request.
+    """
+    for index in sorted({i for pair in denied_rounds for i in pair}, reverse=True):
+        del messages[index]
+
+
+async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) -> tuple[dict, bool]:
     """Validates, consent-gates, runs, and audit-logs a single tool call.
 
     Never lets the LLM run anything but one of the whitelisted ACTIONS below —
     there is no code path here that shells out or evals model-controlled input.
+
+    Returns `(result, denied)`: `denied` is True only for a user-denied
+    consent request, so the caller can scrub that round from the persisted
+    history afterwards (see `_scrub_denied_rounds`) — a sandbox violation or
+    an action-level error isn't scrubbed, only an explicit user "no".
     """
     function = call.get("function", {})
     name = function.get("name")
@@ -148,7 +183,7 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
     action = ACTIONS.get(name)
     if action is None:
         audit.log_action(name or "unknown", arguments, "error", reason="unknown action requested")
-        return {"error": f"Unknown action '{name}'"}
+        return {"error": f"Unknown action '{name}'"}, False
 
     allowed_roots = settings.whitelisted_folders
     path_arg = arguments.get("path", ".")
@@ -157,7 +192,7 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
         resolved = resolve_and_validate(path_arg, allowed_roots)
     except SandboxViolationError as exc:
         audit.log_action(name, arguments, "denied", reason=str(exc))
-        return {"error": str(exc)}
+        return {"error": str(exc)}, False
 
     project = consent.project_for_path(resolved, allowed_roots)
 
@@ -179,7 +214,7 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
 
         if not granted:
             audit.log_action(name, arguments, "denied", reason="user denied consent")
-            return {"error": f"L'accès à '{project.name}' a été refusé par l'utilisateur."}
+            return {"error": f"L'accès à '{project.name}' a été refusé par l'utilisateur."}, True
 
         consent.authorize_project(session_id, project)
 
@@ -189,11 +224,11 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
         result = await asyncio.to_thread(action, **arguments)
     except Exception as exc:  # action implementations already trap their own errors; last resort
         audit.log_action(name, arguments, "error", reason=str(exc))
-        return {"error": "internal error running the action"}
+        return {"error": "internal error running the action"}, False
 
     status = "error" if isinstance(result, dict) and "error" in result else "success"
     audit.log_action(name, arguments, status)
     await websocket.send_json(
         {"type": "action", "action_name": name, "parameters": arguments, "status": status}
     )
-    return result
+    return result, False

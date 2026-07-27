@@ -77,6 +77,36 @@ async def test_disguised_function_call_streamed_as_text_is_detected(monkeypatch)
     assert not any(isinstance(r, TextChunk) for r in results)
 
 
+async def test_fenced_disguised_function_call_is_detected(monkeypatch):
+    # Same bug, different disguise: observed on later turns of a
+    # conversation that already contains a prior tool-call round-trip,
+    # qwen2.5-coder:14b wraps the disguised call in a Markdown code fence
+    # instead of emitting it bare. Must be caught the same way, not streamed
+    # through as if it were the final answer.
+    disguised = json.dumps({"name": "read_file", "arguments": {"path": "backend/pyproject.toml"}})
+    fenced = f"```json\n{disguised}\n```"
+    results = await _run(monkeypatch, _content_lines(fenced))
+
+    assert len(results) == 1
+    assert isinstance(results[0], ToolCallsChunk)
+    call = results[0].tool_calls[0]
+    assert call["function"]["name"] == "read_file"
+    assert call["function"]["arguments"] == {"path": "backend/pyproject.toml"}
+    assert not any(isinstance(r, TextChunk) for r in results)
+
+
+async def test_fenced_genuine_code_answer_falls_back_to_text(monkeypatch):
+    # A real code-only answer that happens to start with a fence (no tool
+    # call shape inside it) must still reach the caller as text, just
+    # without progressive streaming (same trade-off as the bare-JSON case).
+    code = "```python\nprint('hello')\n```"
+    results = await _run(monkeypatch, _content_lines(code))
+
+    assert len(results) == 1
+    assert isinstance(results[0], TextChunk)
+    assert results[0].content == code
+
+
 async def test_normal_text_response_still_streams_as_text(monkeypatch):
     text = "Voici la liste des fichiers que vous avez demandée."
     results = await _run(monkeypatch, _content_lines(text))
