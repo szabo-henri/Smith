@@ -1,6 +1,8 @@
 import asyncio
 import json
+import logging
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -11,6 +13,9 @@ from jarvis_backend.config import settings
 from jarvis_backend.llm.models_registry import AVAILABLE_MODELS, DEFAULT_MODEL, get_model_tag
 from jarvis_backend.llm.ollama_client import TextChunk, ToolCallsChunk, stream_chat
 from jarvis_backend.llm.suggestion import should_suggest_deep_model
+from jarvis_backend.memory import models as memory_models
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -52,12 +57,17 @@ async def chat_websocket(websocket: WebSocket) -> None:
     await websocket.accept()
     session_id = str(uuid.uuid4())
     messages: list[dict] = []
+    # Fire-and-forget conversation-recording tasks (see
+    # _schedule_conversation_recording) — kept referenced so asyncio doesn't
+    # garbage-collect them mid-write; discarded as each finishes.
+    pending_recordings: set[asyncio.Task] = set()
 
     try:
         while True:
             payload = await websocket.receive_json()
             user_text = payload["message"]
             model_key = _resolve_model_key(payload.get("model"))
+            turn_started_at = datetime.now(tz=timezone.utc)
 
             if model_key == "fast" and should_suggest_deep_model(user_text):
                 await websocket.send_json(
@@ -73,19 +83,31 @@ async def chat_websocket(websocket: WebSocket) -> None:
             model_tag = get_model_tag(model_key)
             messages.append({"role": "user", "content": user_text})
 
-            await _run_turn(websocket, messages, model_tag, session_id)
+            final_text = await _run_turn(websocket, messages, model_tag, session_id)
             await websocket.send_json({"type": "done"})
+
+            _schedule_conversation_recording(
+                pending_recordings, session_id, user_text, final_text, model_tag, turn_started_at
+            )
     except WebSocketDisconnect:
         pass
     finally:
         consent.clear_session(session_id)
 
 
-async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, session_id: str) -> None:
+async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, session_id: str) -> str:
     """Runs one assistant turn to completion: streams text tokens to the
     client, and along the way executes any tool calls the model makes (gated
     by per-project consent), looping back to Ollama with the tool results
     until it produces a plain-text answer.
+
+    Returns that final, user-visible text — either the model's own answer,
+    or (rare) the tool-round-limit notice — so the caller can record the
+    completed exchange for later memory extraction (see
+    _schedule_conversation_recording) without re-deriving it from `messages`,
+    which by then may have had a denied tool round scrubbed out of it (see
+    _scrub_denied_rounds) and doesn't cleanly separate "this turn's answer"
+    from everything before it anyway.
     """
     # (assistant_index, tool_index) pairs for rounds where the user denied
     # consent — scrubbed from `messages` once the turn ends (see below).
@@ -117,7 +139,7 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
         if not tool_calls:
             messages.append({"role": "assistant", "content": assistant_text})
             _scrub_denied_rounds(messages, denied_rounds)
-            return
+            return assistant_text
 
         assistant_index = len(messages)
         messages.append({"role": "assistant", "content": assistant_text, "tool_calls": tool_calls})
@@ -130,12 +152,58 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
                 denied_rounds.append((assistant_index, tool_index))
 
     _scrub_denied_rounds(messages, denied_rounds)
-    await websocket.send_json(
-        {
-            "type": "token",
-            "content": "\n\n[JARVIS a atteint la limite d'appels d'outils pour cette réponse.]",
-        }
+    limit_notice = "\n\n[JARVIS a atteint la limite d'appels d'outils pour cette réponse.]"
+    await websocket.send_json({"type": "token", "content": limit_notice})
+    return limit_notice
+
+
+def _schedule_conversation_recording(
+    pending: set[asyncio.Task],
+    session_id: str,
+    user_text: str,
+    assistant_text: str,
+    model_tag: str,
+    started_at: datetime,
+) -> None:
+    """Persists this turn's final user/assistant exchange for later batch
+    extraction (see memory/extraction.py) — never the intermediate
+    tool-calling rounds (the raw function-call, the `role: tool` results),
+    which never reached the user as visible chat content and would just be
+    noise for the extraction model.
+
+    Fire-and-forget: `record_conversation` is blocking sqlite3 I/O, so it
+    runs in a thread via `asyncio.to_thread`, and that's wrapped in a task
+    rather than awaited — scheduling it must never delay the "done" frame
+    already sent, or the next `receive_json()` in the main loop. The task is
+    kept in `pending` (and untracked via the done callback) purely so
+    asyncio doesn't garbage-collect it mid-write; nothing here needs its
+    result. A failure to record is logged, not surfaced to the client —
+    losing a memory-extraction input is not a chat-breaking problem.
+    """
+    transcript = f"Henri : {user_text}\nJARVIS : {assistant_text}"
+
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            memory_models.record_conversation,
+            memory_models.DEFAULT_DB_PATH,
+            session_id,
+            transcript,
+            model_tag,
+            started_at,
+            datetime.now(tz=timezone.utc),
+        )
     )
+    pending.add(task)
+    task.add_done_callback(pending.discard)
+    task.add_done_callback(_log_recording_failure)
+
+
+def _log_recording_failure(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("failed to record conversation for memory extraction", exc_info=exc)
 
 
 def _scrub_denied_rounds(messages: list[dict], denied_rounds: list[tuple[int, int]]) -> None:

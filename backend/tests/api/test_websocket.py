@@ -1,10 +1,15 @@
 import json
+import time
 from pathlib import Path
+
+from fastapi.testclient import TestClient
 
 from jarvis_backend.actions import consent
 from jarvis_backend.api import websocket as ws_mod
 from jarvis_backend.config import settings
 from jarvis_backend.llm.ollama_client import TextChunk, ToolCallsChunk
+from jarvis_backend.main import app
+from jarvis_backend.memory import models as memory_models
 
 
 class _FakeWebSocket:
@@ -234,3 +239,53 @@ async def test_tools_schema_is_offered_again_on_each_new_conversation_turn(monke
     action_events = [f for f in fake_ws.sent if f.get("type") == "action"]
     assert [a["action_name"] for a in action_events] == ["list_directory", "read_file"]
     assert all(a["status"] == "success" for a in action_events)
+
+
+def _wait_for_conversations(db_path: Path, timeout: float = 2.0) -> list[memory_models.Conversation]:
+    """Polls for the fire-and-forget recording task to land — it runs on a
+    background thread scheduled via asyncio.create_task, so there's no
+    synchronous point in the test to await it directly.
+    """
+    deadline = time.monotonic() + timeout
+    conversations: list[memory_models.Conversation] = []
+    while time.monotonic() < deadline:
+        conversations = memory_models.get_conversations_since(db_path, None)
+        if conversations:
+            return conversations
+        time.sleep(0.02)
+    return conversations
+
+
+def test_full_websocket_exchange_records_a_conversation_row(monkeypatch, tmp_path):
+    """End-to-end through the real /ws/chat handler (not _run_turn called
+    directly, like the tests above) — proves the recording added in
+    chat_websocket/_schedule_conversation_recording is actually wired into
+    the live connection, not just exercised in isolation. Only the final
+    user-visible exchange should be recorded, plain text, no tool-calling
+    noise, since this turn never calls a tool.
+    """
+    db_path = tmp_path / "memory.db"
+    monkeypatch.setattr(memory_models, "DEFAULT_DB_PATH", db_path)
+
+    async def fake_stream_chat(messages, model_tag, tools=None):
+        yield TextChunk("Bonjour Henri, comment puis-je t'aider ?")
+
+    monkeypatch.setattr(ws_mod, "stream_chat", fake_stream_chat)
+
+    with TestClient(app).websocket_connect("/ws/chat") as websocket:
+        websocket.send_json({"message": "Salut JARVIS", "model": "fast"})
+        events = []
+        while True:
+            event = websocket.receive_json()
+            events.append(event)
+            if event.get("type") == "done":
+                break
+
+    assert any(e.get("type") == "token" for e in events)
+
+    conversations = _wait_for_conversations(db_path)
+    assert len(conversations) == 1
+    conversation = conversations[0]
+    assert conversation.model == "qwen2.5-coder:14b"
+    assert "Salut JARVIS" in conversation.transcript
+    assert "Bonjour Henri, comment puis-je t'aider ?" in conversation.transcript
