@@ -11,8 +11,9 @@ class Settings(BaseSettings):
 
     ollama_url: str = "http://localhost:11434"
 
-    # Phase 2+: filesystem sandboxing. Empty by default, unused until actions land.
-    whitelisted_folders: list[str] = []
+    # Filesystem sandboxing: every path an action touches must resolve inside
+    # one of these. Extend the list as more folders get whitelisted.
+    whitelisted_folders: list[str] = ["~/Documents/Smith"]
 
 
 settings = Settings()

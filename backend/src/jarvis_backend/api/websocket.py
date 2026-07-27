@@ -1,10 +1,28 @@
+import asyncio
+import json
+import uuid
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from jarvis_backend.actions import audit, consent
+from jarvis_backend.actions.registry import ACTIONS, TOOLS
+from jarvis_backend.actions.sandbox import SandboxViolationError, resolve_and_validate
+from jarvis_backend.config import settings
 from jarvis_backend.llm.models_registry import AVAILABLE_MODELS, DEFAULT_MODEL, get_model_tag
-from jarvis_backend.llm.ollama_client import stream_chat
+from jarvis_backend.llm.ollama_client import TextChunk, ToolCallsChunk, stream_chat
 from jarvis_backend.llm.suggestion import should_suggest_deep_model
 
 router = APIRouter()
+
+# Bounds how many tool-call round-trips a single turn can chain, so a model
+# that never settles on a plain-text answer can't hang the connection forever.
+MAX_TOOL_ROUNDS = 8
+
+_ACTION_REASONS = {
+    "list_directory": "lister le contenu de ce dossier",
+    "read_file": "lire des fichiers dans ce dossier",
+    "search_files": "rechercher dans ce dossier",
+}
 
 
 def _resolve_model_key(raw: str | None) -> str:
@@ -22,8 +40,17 @@ async def chat_websocket(websocket: WebSocket) -> None:
     that avoids burning time and tokens on the small model for a reply the user is
     about to discard. The model choice is always the client's: the server suggests,
     it never switches anything on its own.
+
+    Once generation starts, the model may call filesystem tools (see actions/). The
+    first time a turn touches a given "project" (see actions/consent.py) in this
+    session, the server pauses mid-turn and sends {"type": "consent_request", ...},
+    waiting for {"type": "consent_response", "granted": bool} before running the
+    action — read-only actions are otherwise auto-approved once a project's been
+    granted, but access to a *new* project is never assumed, and a denial is never
+    retried within the same exchange.
     """
     await websocket.accept()
+    session_id = str(uuid.uuid4())
     messages: list[dict] = []
 
     try:
@@ -46,12 +73,115 @@ async def chat_websocket(websocket: WebSocket) -> None:
             model_tag = get_model_tag(model_key)
             messages.append({"role": "user", "content": user_text})
 
-            assistant_reply = ""
-            async for token in stream_chat(messages, model_tag):
-                assistant_reply += token
-                await websocket.send_json({"type": "token", "content": token})
-
-            messages.append({"role": "assistant", "content": assistant_reply})
+            await _run_turn(websocket, messages, model_tag, session_id)
             await websocket.send_json({"type": "done"})
     except WebSocketDisconnect:
         pass
+    finally:
+        consent.clear_session(session_id)
+
+
+async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, session_id: str) -> None:
+    """Runs one assistant turn to completion: streams text tokens to the
+    client, and along the way executes any tool calls the model makes (gated
+    by per-project consent), looping back to Ollama with the tool results
+    until it produces a plain-text answer.
+    """
+    for _ in range(MAX_TOOL_ROUNDS):
+        tool_calls: list[dict] | None = None
+        assistant_text = ""
+
+        async for chunk in stream_chat(messages, model_tag, tools=TOOLS):
+            if isinstance(chunk, ToolCallsChunk):
+                tool_calls = chunk.tool_calls
+                break
+            assistant_text += chunk.content
+            await websocket.send_json({"type": "token", "content": chunk.content})
+
+        if not tool_calls:
+            messages.append({"role": "assistant", "content": assistant_text})
+            return
+
+        messages.append({"role": "assistant", "content": assistant_text, "tool_calls": tool_calls})
+
+        for call in tool_calls:
+            result = await _execute_tool_call(websocket, call, session_id)
+            messages.append({"role": "tool", "content": json.dumps(result)})
+
+    await websocket.send_json(
+        {
+            "type": "token",
+            "content": "\n\n[JARVIS a atteint la limite d'appels d'outils pour cette réponse.]",
+        }
+    )
+
+
+async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) -> dict:
+    """Validates, consent-gates, runs, and audit-logs a single tool call.
+
+    Never lets the LLM run anything but one of the whitelisted ACTIONS below —
+    there is no code path here that shells out or evals model-controlled input.
+    """
+    function = call.get("function", {})
+    name = function.get("name")
+
+    raw_arguments = function.get("arguments") or {}
+    if isinstance(raw_arguments, str):
+        try:
+            raw_arguments = json.loads(raw_arguments)
+        except json.JSONDecodeError:
+            raw_arguments = {}
+    arguments = dict(raw_arguments)
+
+    action = ACTIONS.get(name)
+    if action is None:
+        audit.log_action(name or "unknown", arguments, "error", reason="unknown action requested")
+        return {"error": f"Unknown action '{name}'"}
+
+    allowed_roots = settings.whitelisted_folders
+    path_arg = arguments.get("path", ".")
+
+    try:
+        resolved = resolve_and_validate(path_arg, allowed_roots)
+    except SandboxViolationError as exc:
+        audit.log_action(name, arguments, "denied", reason=str(exc))
+        return {"error": str(exc)}
+
+    project = consent.project_for_path(resolved, allowed_roots)
+
+    if not consent.is_project_authorized(session_id, project):
+        audit.log_action(name, arguments, "awaiting_consent", reason=f"project not yet authorized: {project}")
+        await websocket.send_json(
+            {
+                "type": "consent_request",
+                "project_path": consent.display_path(project, allowed_roots),
+                "action_name": name,
+                "reason": (
+                    f"JARVIS souhaite {_ACTION_REASONS.get(name, 'accéder à ce dossier')} "
+                    "pour répondre à votre question."
+                ),
+            }
+        )
+        decision = await websocket.receive_json()
+        granted = bool(decision.get("granted"))
+
+        if not granted:
+            audit.log_action(name, arguments, "denied", reason="user denied consent")
+            return {"error": f"L'accès à '{project.name}' a été refusé par l'utilisateur."}
+
+        consent.authorize_project(session_id, project)
+
+    try:
+        # Filesystem I/O is sync; run off the event loop so a big directory
+        # search doesn't stall every other connection this server is handling.
+        result = await asyncio.to_thread(action, **arguments)
+    except Exception as exc:  # action implementations already trap their own errors; last resort
+        audit.log_action(name, arguments, "error", reason=str(exc))
+        return {"error": "internal error running the action"}
+
+    status = "error" if isinstance(result, dict) and "error" in result else "success"
+    audit.log_action(name, arguments, status)
+    await websocket.send_json(
+        {"type": "action", "action_name": name, "parameters": arguments, "status": status}
+    )
+    return result

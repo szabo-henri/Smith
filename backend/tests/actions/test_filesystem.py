@@ -1,0 +1,82 @@
+import pytest
+
+from jarvis_backend.actions.filesystem import list_directory, read_file, search_files
+from jarvis_backend.config import settings
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "notes.txt").write_text("hello world\nsecond line\n")
+    (tmp_path / "sub" / "code.py").write_text("def hello():\n    return 42\n")
+    (tmp_path / "image.png").write_bytes(b"\x89PNG\r\n\x1a\nnot really a png")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    return tmp_path
+
+
+def test_list_directory_lists_entries(sandbox):
+    result = list_directory(str(sandbox))
+    names = {entry["name"] for entry in result["entries"]}
+    assert names == {"sub", "notes.txt", "image.png"}
+    sub_entry = next(e for e in result["entries"] if e["name"] == "sub")
+    assert sub_entry["type"] == "directory"
+
+
+def test_list_directory_rejects_path_outside_sandbox(sandbox):
+    result = list_directory("/etc")
+    assert "error" in result
+
+
+def test_list_directory_rejects_missing_path(sandbox):
+    result = list_directory("does-not-exist")
+    assert "error" in result
+
+
+def test_read_file_returns_content(sandbox):
+    result = read_file("notes.txt")
+    assert result["content"] == "hello world\nsecond line\n"
+    assert result["size_bytes"] == len("hello world\nsecond line\n")
+
+
+def test_read_file_rejects_binary_extension(sandbox):
+    result = read_file("image.png")
+    assert "error" in result
+
+
+def test_read_file_rejects_oversized_file(sandbox):
+    big = sandbox / "big.txt"
+    big.write_text("x" * 1_000_001)
+    result = read_file("big.txt")
+    assert "error" in result
+
+
+def test_read_file_rejects_path_outside_sandbox(sandbox):
+    result = read_file("/etc/passwd")
+    assert "error" in result
+
+
+def test_search_files_by_glob(sandbox):
+    result = search_files("*.py", str(sandbox))
+    paths = {m["path"] for m in result["matches"]}
+    assert str((sandbox / "sub" / "code.py").resolve()) in paths
+
+
+def test_search_files_by_content(sandbox):
+    result = search_files("second line", str(sandbox))
+    paths = {m["path"] for m in result["matches"]}
+    assert str((sandbox / "notes.txt").resolve()) in paths
+
+
+def test_search_files_by_filename_substring(sandbox):
+    result = search_files("notes", str(sandbox))
+    paths = {m["path"] for m in result["matches"]}
+    assert str((sandbox / "notes.txt").resolve()) in paths
+
+
+def test_search_files_caps_at_50_results(sandbox, monkeypatch):
+    monkeypatch.setattr("jarvis_backend.actions.filesystem.MAX_SEARCH_RESULTS", 2)
+    for i in range(5):
+        (sandbox / f"match_{i}.txt").write_text("x")
+    result = search_files("match", str(sandbox))
+    assert len(result["matches"]) == 2
+    assert result["truncated"] is True

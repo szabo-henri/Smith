@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/websocket_client.dart';
 import '../models/chat_message.dart';
 import '../models/model_key.dart';
+import '../widgets/consent_card.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/model_selector.dart';
 import '../widgets/suggestion_card.dart';
@@ -22,6 +23,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   ModelKey _selectedModel = ModelKey.fast;
   SuggestionEvent? _pendingSuggestion;
+  ConsentRequestEvent? _pendingConsent;
   bool _isStreaming = false;
 
   /// Model actually generating the in-flight reply. Distinct from
@@ -65,6 +67,10 @@ class _ChatScreenState extends State<ChatScreen> {
         _scrollToBottom();
       case SuggestionEvent():
         setState(() => _pendingSuggestion = event);
+      case ConsentRequestEvent():
+        // The server is paused mid-turn awaiting this decision — input stays
+        // disabled (still _isStreaming) exactly as it would mid-generation.
+        setState(() => _pendingConsent = event);
       case DoneEvent():
         setState(() {
           _isStreaming = false;
@@ -80,6 +86,7 @@ class _ChatScreenState extends State<ChatScreen> {
     setState(() {
       _messages.add(ChatMessage(role: ChatRole.user, content: text));
       _pendingSuggestion = null;
+      _pendingConsent = null;
       _isStreaming = true;
       _activeGenerationModel = _selectedModel;
     });
@@ -105,6 +112,13 @@ class _ChatScreenState extends State<ChatScreen> {
     final model = _activeGenerationModel ?? _selectedModel;
     setState(() => _pendingSuggestion = null);
     _wsClient.confirmModel(model);
+  }
+
+  void _decideConsent(bool granted) {
+    final consent = _pendingConsent;
+    if (consent == null) return;
+    setState(() => _pendingConsent = null);
+    _wsClient.respondToConsent(projectPath: consent.projectPath, granted: granted);
   }
 
   void _scrollToBottom() {
@@ -155,6 +169,13 @@ class _ChatScreenState extends State<ChatScreen> {
               reason: suggestion.reason,
               onAccept: _acceptSuggestion,
               onDismiss: _dismissSuggestion,
+            ),
+          if (_pendingConsent case final consent?)
+            ConsentCard(
+              projectPath: consent.projectPath,
+              actionName: consent.actionName,
+              reason: consent.reason,
+              onDecision: _decideConsent,
             ),
           SafeArea(
             top: false,
