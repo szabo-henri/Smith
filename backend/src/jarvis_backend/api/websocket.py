@@ -87,11 +87,23 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
     by per-project consent), looping back to Ollama with the tool results
     until it produces a plain-text answer.
     """
-    for _ in range(MAX_TOOL_ROUNDS):
+    for round_index in range(MAX_TOOL_ROUNDS):
         tool_calls: list[dict] | None = None
         assistant_text = ""
 
-        async for chunk in stream_chat(messages, model_tag, tools=TOOLS):
+        # Only offer the tool schema on a turn's first round. Confirmed
+        # against the local model: once a tool has actually run,
+        # qwen2.5-coder:14b keeps re-emitting the same call verbatim instead
+        # of using the tool result if `tools` stays in the payload — it
+        # eventually echoes it inside a fenced code block, which streams as
+        # ordinary text (see stream_chat) and would otherwise reach the user
+        # as if it were the real answer. Dropping `tools` after round one
+        # makes it synthesize an actual answer instead. The disguised-call
+        # fallback in stream_chat is shape-based, not `tools`-gated, so a
+        # genuine follow-up call the model still emits is still caught.
+        round_tools = TOOLS if round_index == 0 else None
+
+        async for chunk in stream_chat(messages, model_tag, tools=round_tools):
             if isinstance(chunk, ToolCallsChunk):
                 tool_calls = chunk.tool_calls
                 break
