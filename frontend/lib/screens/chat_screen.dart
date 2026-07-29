@@ -342,8 +342,20 @@ class _ChatScreenState extends State<ChatScreen> {
       selectedModel: _selectedModel,
       onModelChanged: (model) => setState(() => _selectedModel = model),
       onSend: _sendMessage,
+      onTranscript: _handleTranscript,
       isStreaming: _isStreaming,
     );
+  }
+
+  // Appends rather than overwrites, so a transcript never silently discards
+  // whatever the user had already typed before switching to voice.
+  void _handleTranscript(String text) {
+    setState(() {
+      final existing = _inputController.text;
+      _inputController.text = existing.isEmpty ? text : '$existing $text';
+      _inputController.selection =
+          TextSelection.collapsed(offset: _inputController.text.length);
+    });
   }
 }
 

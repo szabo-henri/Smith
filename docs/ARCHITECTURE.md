@@ -80,10 +80,9 @@ Orchestrateur Python (FastAPI)
 - Panneau mémoire + toile de connaissances plein écran (style Obsidian) dans l'UI Flutter, layout force-directed, entités structurelles (dossier/fichier) visuellement démotées.
 - **Reste à faire** : le RAG pour rappel de contexte entre sessions n'est pas encore branché sur le chat — la récupération sémantique existe (lecture seule) mais n'est pas encore appelée depuis le flux de conversation ; extraction encore manuelle (pas d'automatisation planifiée pour l'instant).
 
-**Phase 4 — Voix**
-- Whisper (STT) intégré.
-- Piper/XTTS (TTS) intégré.
-- Mode vocal dans l'UI.
+**Phase 4 — Voix 🔄 STT intégré, TTS pas encore abordé**
+- Whisper (STT) intégré via `faster-whisper` (GPU, RTX 5080 laptop) : endpoint dédié `/ws/voice`, bouton `[VOICE]` fonctionnel dans l'UI Flutter (capture micro en streaming, transcription en fin d'énoncé).
+- **Reste à faire** : Piper/XTTS (TTS) pas encore intégré.
 
 **Phase 5 — Actions étendues**
 - Déplacement/rangement de fichiers (avec confirmation).
@@ -105,5 +104,5 @@ Tranchées depuis la Phase 0 :
 - Dossiers whitelistés par défaut : `~/Documents/Smith` (le repo lui-même) — à étendre plus tard si besoin.
 - Format des logs d'audit : **SQLite dédié** (`jarvis_audit.db`).
 
-Encore ouvertes (Phase 4, pas encore abordée) :
+Encore ouvertes (Phase 4, TTS pas encore abordé) :
 - Piper vs XTTS pour le TTS (latence vs naturel).

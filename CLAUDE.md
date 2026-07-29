@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Full vision, planned stack, and phase breakdown live in `docs/ARCHITECTURE.md`; `docs/CONTEXT_PROMPT.md` is a paste-in summary for starting new chats about the project. Read `docs/ARCHITECTURE.md` before making architectural decisions — the security model in particular (below) is treated as non-negotiable there.
 
-**Status**: Phases 0–2 are done. Phase 3 (long-term memory) has its foundations built and validated — entity/relation extraction, storage, and a full-screen force-directed knowledge graph UI all work end-to-end — but recall isn't wired into live chat yet (`memory/query.py` is read-only retrieval groundwork, not yet called from the chat path). `audio/` is still an empty placeholder package for Phase 4.
+**Status**: Phases 0–2 are done. Phase 3 (long-term memory) has its foundations built and validated — entity/relation extraction, storage, and a full-screen force-directed knowledge graph UI all work end-to-end — but recall isn't wired into live chat yet (`memory/query.py` is read-only retrieval groundwork, not yet called from the chat path). Phase 4 (voice) has STT done — `audio/stt.py` (faster-whisper, GPU) plus the `/ws/voice` endpoint and a working `[VOICE]` button in the Flutter UI — but TTS hasn't started.
 
 ## Commands
 
@@ -76,9 +76,17 @@ Read-only filesystem actions only so far: `list_directory`, `read_file`, `search
 
 The frontend's `KnowledgeGraphScreen` renders the graph full-screen via `graphview`'s force-directed layout inside an `InteractiveViewer`: node size/color driven by degree and type, "dossier"/"fichier" entities visually demoted (smaller, desaturated) as structural byproducts rather than personal knowledge, edges clipped to the actual node circle via a custom `EdgeRenderer` (graphview's own clips to the node's rectangular layout box, not its visible circle), and node labels rendered in a separate screen-anchored overlay — not inside the transformed graph content — so they stay a constant, legible size regardless of zoom instead of scaling with it.
 
+### Voice / STT (`backend/src/jarvis_backend/audio/stt.py` + `api/voice.py` ↔ `frontend/lib/core/voice_recorder.dart`, `widgets/voice_button.dart`)
+
+STT only — no TTS yet. `audio/stt.py` lazily loads a `faster-whisper` `WhisperModel` on first use (never at import time, so tests and dev-server reloads don't pay a GPU-load cost when voice isn't touched) using `config.py`'s `stt_model_size`/`stt_device`/`stt_compute_type`/`stt_language` (defaults: `"medium"`, `"cuda"`, `"float16"`, `"fr"` — tuned for the RTX 5080 laptop GPU this project targets; drop to `"small"` for lower latency/VRAM, bump to `"large-v3"` for accuracy). `transcribe_pcm16` converts raw little-endian PCM16 bytes to the normalized float32 waveform faster-whisper expects and returns one joined transcript string — there's no partial/incremental decoding.
+
+`/ws/voice` is a separate endpoint from `/ws/chat`, not folded into it: one connection transcribes exactly one utterance. The client streams raw PCM16 mono 16kHz binary frames while recording, then sends `{"type": "stop"}` as a JSON text frame; the server buffers every binary frame, transcribes the whole thing in one batch call once `"stop"` arrives, and replies with exactly one `{"type": "transcript", "text": str}` or `{"type": "error", "message": str}` frame.
+
+On the Flutter side, `VoiceRecorder` (using the `record` package's `AudioRecorder.startStream`) owns one start/stop cycle: `start()` opens the mic stream and a fresh `/ws/voice` connection, piping PCM chunks to it; `stop()` sends `{"type": "stop"}` and resolves with the transcript (or throws on a server error/dropped connection/30s timeout). `VoiceButton` (replacing the old permanently-disabled `[VOICE]` placeholder in `chat_input_bar.dart`) is a 3-state widget (idle / recording / transcribing) that owns a `VoiceRecorder` instance and hands the finished transcript to `ChatInputBar.onTranscript`, which `ChatScreen` wires to *append* to (never overwrite) whatever's already in the message text field — voice is an alternate way to compose a message, not a replacement for typing, and the turn is still sent the normal way once the user hits send/Enter.
+
 ### Backend module layout (`backend/src/jarvis_backend/`)
 
-`main.py` mounts `api/routes.py` (`/health`), `api/websocket.py` (`/ws/chat`), and `api/memory.py` (`/memory/*`) onto the FastAPI app. `config.py` uses `pydantic-settings` for `host`/`port`/`ollama_url`/`whitelisted_folders`/`memory_db_path`/`extraction_model` (env-prefixed `JARVIS_`, `.env`-loadable). `audio/` is still an intentionally-empty package reserved for Phase 4 — don't build into it until that phase starts.
+`main.py` mounts `api/routes.py` (`/health`), `api/websocket.py` (`/ws/chat`), `api/memory.py` (`/memory/*`), and `api/voice.py` (`/ws/voice`) onto the FastAPI app. `config.py` uses `pydantic-settings` for `host`/`port`/`ollama_url`/`whitelisted_folders`/`memory_db_path`/`extraction_model`/`stt_*` (env-prefixed `JARVIS_`, `.env`-loadable). `audio/` now holds `stt.py` (see above); TTS (Piper/XTTS) hasn't started.
 
 ## Non-negotiable security model
 
@@ -97,6 +105,6 @@ Core design constraint for the whole project (see `docs/ARCHITECTURE.md` §4 for
 1. **Conversational core** (done) — streaming chat UI, manual/suggested model routing, short-term session memory (conversation history).
 2. **Security & actions** (done) — whitelisted read-only action catalog, per-session confirmation system, audit logs.
 3. **Long-term memory** (foundations done, recall not yet wired in) — ChromaDB + SQLite, manual extraction, full-screen knowledge graph UI. RAG-based recall into live chat (`memory/query.py`) is built but not yet called from the conversation path.
-4. **Voice** — Whisper STT, Piper/XTTS TTS.
+4. **Voice** (STT done, TTS not started) — Whisper STT via `faster-whisper` (GPU), `/ws/voice` endpoint, working `[VOICE]` button in the Flutter UI. Piper/XTTS TTS still to do.
 5. **Extended actions** — file move/organize, launching programs, whitelisted internet access.
 6. **Automation** — scheduled/event-triggered tasks.

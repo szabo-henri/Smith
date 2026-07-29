@@ -40,5 +40,15 @@ class Settings(BaseSettings):
     chroma_persist_dir: Path = _JARVIS_DATA_DIR / "chroma"
     chroma_entities_collection: str = "jarvis_entities"
 
+    # Phase 4 (voice / STT). faster-whisper model size: "small" is faster and
+    # lighter on VRAM but noticeably worse on French; "medium" is the
+    # accuracy/latency balance point on the RTX 5080 laptop GPU this project
+    # targets. Bump to "large-v3" if accuracy still isn't good enough, or
+    # drop to "small" if first-response latency matters more than accuracy.
+    stt_model_size: str = "medium"
+    stt_device: str = "cuda"
+    stt_compute_type: str = "float16"
+    stt_language: str = "fr"
+
 
 settings = Settings()

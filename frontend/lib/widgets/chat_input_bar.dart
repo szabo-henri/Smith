@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/model_key.dart';
 import '../theme/app_theme.dart';
 import 'model_selector.dart';
+import 'voice_button.dart';
 
 /// The message-composition card: text field on top, model selector and
 /// send button on a row below it — all inside one square-cornered surface.
@@ -17,6 +18,7 @@ class ChatInputBar extends StatelessWidget {
     required this.selectedModel,
     required this.onModelChanged,
     required this.onSend,
+    required this.onTranscript,
     required this.isStreaming,
   });
 
@@ -24,6 +26,7 @@ class ChatInputBar extends StatelessWidget {
   final ModelKey selectedModel;
   final ValueChanged<ModelKey> onModelChanged;
   final VoidCallback onSend;
+  final ValueChanged<String> onTranscript;
   final bool isStreaming;
 
   @override
@@ -70,7 +73,7 @@ class ChatInputBar extends StatelessWidget {
               const Spacer(),
               const _KeyboardHint(),
               const SizedBox(width: 10),
-              const _VoiceModeButton(),
+              VoiceButton(enabled: !isStreaming, onTranscript: onTranscript),
               const SizedBox(width: 6),
               _SendButton(enabled: !isStreaming, onTap: onSend),
             ],
@@ -101,42 +104,6 @@ class _KeyboardHint extends StatelessWidget {
         // U+23CE (⏎), not U+21B5 (↵) — JetBrains Mono has no glyph for the
         // latter and silently tofu-boxes it (checked via fontTools' cmap).
         child: Text('⏎', style: AppTheme.textTheme.labelSmall),
-      ),
-    );
-  }
-}
-
-/// Visual placeholder only — Phase 4 (voice) hasn't started, so this must
-/// never suggest a working feature. Grayed out, and a tap surfaces an
-/// explicit "not yet available" message rather than silently doing nothing
-/// (which would read as broken) or pretending to listen (which would be
-/// misleading). Styled as a text badge — same square-border/JetBrains Mono
-/// language as `[copier]`/`[EN ATTENTE DE CONFIRMATION]` — rather than an
-/// icon, so it never depends on the Material Icons font actually being
-/// present in the build.
-class _VoiceModeButton extends StatelessWidget {
-  const _VoiceModeButton();
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: 'Mode vocal — bientôt disponible',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Mode vocal — bientôt disponible')),
-            );
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-                color: AppTheme.surfaceRaised,
-                border: Border.all(color: AppTheme.border)),
-            child: Text('[VOICE]', style: AppTheme.textTheme.labelSmall),
-          ),
-        ),
       ),
     );
   }
