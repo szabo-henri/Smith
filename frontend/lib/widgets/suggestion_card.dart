@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../models/model_key.dart';
+import '../theme/app_theme.dart';
 
 /// Shown after a `{"type": "suggestion", ...}` frame arrives. Purely
 /// informative: the model only switches if the user taps "Passer à …" —
-/// dismissing or ignoring it changes nothing.
+/// dismissing or ignoring it changes nothing. Styled deliberately lighter
+/// (thin border, muted icon) than [ConsentCard] — a model-quality nudge is
+/// a soft suggestion, not a decision with real consequences, so it must
+/// never carry the same visual weight as a real access request.
 class SuggestionCard extends StatelessWidget {
   const SuggestionCard({
     super.key,
@@ -21,13 +25,12 @@ class SuggestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      color: colorScheme.tertiaryContainer,
+      color: AppTheme.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colorScheme.tertiary),
+        side: const BorderSide(color: AppTheme.border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -37,9 +40,9 @@ class SuggestionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.psychology_outlined, color: colorScheme.onTertiaryContainer),
+                const Icon(Icons.psychology_outlined, color: AppTheme.textSecondary, size: 20),
                 const SizedBox(width: 8),
-                Expanded(child: Text(reason)),
+                Expanded(child: Text(reason, style: AppTheme.textTheme.bodyMedium)),
               ],
             ),
             const SizedBox(height: 8),

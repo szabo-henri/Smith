@@ -178,6 +178,121 @@ async def test_run_extraction_with_no_conversations_is_a_success_no_op(tmp_path)
     assert finished.entities_created == 0
 
 
+async def test_run_extraction_skips_filesystem_browsing_noise(monkeypatch, tmp_path):
+    """A conversation that's just a technical filesystem check (list_directory
+    / read_file results relayed back to Henri) shouldn't leave "dossier"/
+    "fichier" entities in the graph — see the extraction system prompt's
+    "RÈGLE — BRUIT FILESYSTEM". The mocked result here is the actual output
+    observed live against qwen2.5-coder:14b for this transcript (verified
+    consistent across repeated runs); this test locks in that the pipeline
+    correctly persists exactly what a well-behaved extraction returns,
+    i.e. no dossier/fichier noise for a pure consultation.
+    """
+    db_path = tmp_path / "memory.db"
+    persist_dir = tmp_path / "chroma"
+    collection = "test_entities"
+
+    transcript = (
+        "Henri : Liste-moi le contenu du dossier backend.\n"
+        "Nemo : Le dossier backend contient : src/, tests/, pyproject.toml, uv.lock, "
+        "README.md, .venv/.\n"
+        "Henri : Et maintenant liste le contenu de src/jarvis_backend.\n"
+        "Nemo : Il contient : api/, llm/, memory/, actions/, audio/, config.py, main.py.\n"
+        "Henri : Lis-moi le contenu de config.py.\n"
+        "Nemo : Voici le contenu de config.py : il définit la classe Settings avec host, "
+        "port, ollama_url, whitelisted_folders, extraction_model, chargés depuis les "
+        "variables d'environnement préfixées JARVIS_.\n"
+        "Henri : Merci, c'est clair."
+    )
+    models.record_conversation(db_path, "s1", transcript, "qwen2.5-coder:14b")
+    _patch_extract(
+        monkeypatch,
+        {
+            transcript: {
+                "entities": [
+                    {
+                        "type": "personne",
+                        "name": "Henri",
+                        "description": "Demande des informations sur le contenu des dossiers et fichiers.",
+                    },
+                    {
+                        "type": "personne",
+                        "name": "Nemo",
+                        "description": "Assistant personnel d'Henri, répond à ses demandes de "
+                        "liste de dossiers et lecture de fichiers.",
+                    },
+                ],
+                "relations": [],
+            }
+        },
+    )
+
+    run = models.create_extraction_run(db_path)
+    finished = await extraction.run_extraction(
+        run.id, db_path=db_path, persist_dir=persist_dir, collection_name=collection
+    )
+
+    assert finished.status == "success"
+    entities = models.list_entities(db_path)
+    assert {e.name for e in entities} == {"Henri", "Nemo"}
+    assert all(e.type not in ("dossier", "fichier") for e in entities)
+
+
+async def test_run_extraction_captures_explicit_structure_decision(monkeypatch, tmp_path):
+    """Contrast case for the test above: when the project's folder structure
+    is itself the subject of the conversation (a real organizational
+    decision), the corresponding "dossier" entities should still be
+    created. Mocked result is the actual live output for this transcript.
+    """
+    db_path = tmp_path / "memory.db"
+    persist_dir = tmp_path / "chroma"
+    collection = "test_entities"
+
+    transcript = (
+        "Henri : On va organiser le projet avec un dossier backend en Python et un dossier "
+        "frontend en Flutter, bien séparés.\n"
+        "Nemo : Bonne organisation, ça permet de garder la logique serveur et l'interface "
+        "découplées."
+    )
+    models.record_conversation(db_path, "s1", transcript, "qwen2.5-coder:14b")
+    _patch_extract(
+        monkeypatch,
+        {
+            transcript: {
+                "entities": [
+                    {
+                        "type": "personne",
+                        "name": "Henri",
+                        "description": "Organise le projet avec un dossier backend en Python "
+                        "et un dossier frontend en Flutter.",
+                    },
+                    {
+                        "type": "dossier",
+                        "name": "backend",
+                        "description": "Dossier contenant le code serveur.",
+                    },
+                    {
+                        "type": "dossier",
+                        "name": "frontend",
+                        "description": "Dossier contenant le code client.",
+                    },
+                ],
+                "relations": [],
+            }
+        },
+    )
+
+    run = models.create_extraction_run(db_path)
+    finished = await extraction.run_extraction(
+        run.id, db_path=db_path, persist_dir=persist_dir, collection_name=collection
+    )
+
+    assert finished.status == "success"
+    entities = {e.name: e for e in models.list_entities(db_path)}
+    assert entities["backend"].type == "dossier"
+    assert entities["frontend"].type == "dossier"
+
+
 async def test_run_extraction_skips_failed_conversation_but_keeps_going(monkeypatch, tmp_path):
     db_path = tmp_path / "memory.db"
     persist_dir = tmp_path / "chroma"

@@ -65,6 +65,25 @@ async def test_entities_and_relations_endpoints_list_seeded_data(client, monkeyp
     assert relations[0]["relation_type"] == "travaille_sur"
 
 
+async def test_conversations_endpoint_lists_recorded_turns_oldest_first(client, monkeypatch, tmp_path):
+    db_path = tmp_path / "memory.db"
+    monkeypatch.setattr(models, "DEFAULT_DB_PATH", db_path)
+
+    models.record_conversation(db_path, "session-a", "Henri : Salut.\nNemo : Bonjour !", "qwen2.5-coder:14b")
+    models.record_conversation(
+        db_path, "session-a", "Henri : Ça va ?\nNemo : Très bien.", "qwen2.5-coder:14b"
+    )
+
+    response = await client.get("/memory/conversations")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body) == 2
+    assert body[0]["session_id"] == "session-a"
+    assert body[0]["transcript"] == "Henri : Salut.\nNemo : Bonjour !"
+    assert body[1]["transcript"] == "Henri : Ça va ?\nNemo : Très bien."
+    assert {"id", "session_id", "model", "started_at", "ended_at", "transcript"} <= body[0].keys()
+
+
 async def test_reset_endpoint_refuses_without_explicit_confirmation(client, monkeypatch, tmp_path):
     db_path = tmp_path / "memory.db"
     monkeypatch.setattr(models, "DEFAULT_DB_PATH", db_path)

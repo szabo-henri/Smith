@@ -1,19 +1,20 @@
 import 'package:flutter/material.dart';
 
 import 'screens/chat_screen.dart';
+import 'theme/app_theme.dart';
 
 void main() {
-  runApp(const JarvisApp());
+  runApp(const NemoApp());
 }
 
-class JarvisApp extends StatelessWidget {
-  const JarvisApp({super.key});
+class NemoApp extends StatelessWidget {
+  const NemoApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'JARVIS',
-      theme: ThemeData(colorSchemeSeed: Colors.deepPurple, useMaterial3: true),
+      title: 'Nemo',
+      theme: AppTheme.themeData(),
       home: const ChatScreen(),
     );
   }

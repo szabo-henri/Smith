@@ -16,7 +16,7 @@ TOOLS = [
             "name": "list_directory",
             "description": (
                 "List the contents of a directory: file/directory names, sizes, and "
-                "modification dates. Restricted to JARVIS's whitelisted folders."
+                "modification dates. Restricted to Nemo's whitelisted folders."
             ),
             "parameters": {
                 "type": "object",
@@ -35,7 +35,7 @@ TOOLS = [
         "function": {
             "name": "read_file",
             "description": (
-                "Read the text content of a file. Restricted to JARVIS's whitelisted "
+                "Read the text content of a file. Restricted to Nemo's whitelisted "
                 "folders. Refuses files over 1 MB or that aren't valid UTF-8 text."
             ),
             "parameters": {
@@ -56,7 +56,7 @@ TOOLS = [
             "name": "search_files",
             "description": (
                 "Search for files by name (glob pattern, e.g. '*.py') or, for a plain "
-                "non-glob query, by text content too. Restricted to JARVIS's whitelisted "
+                "non-glob query, by text content too. Restricted to Nemo's whitelisted "
                 "folders. Returns at most 50 matches."
             ),
             "parameters": {

@@ -7,6 +7,7 @@ import 'package:highlight/highlight.dart' show highlight;
 import 'package:markdown/markdown.dart' as md;
 
 import '../models/chat_message.dart';
+import '../theme/app_theme.dart';
 
 class MessageBubble extends StatelessWidget {
   const MessageBubble({super.key, required this.message});
@@ -16,7 +17,6 @@ class MessageBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == ChatRole.user;
-    final colorScheme = Theme.of(context).colorScheme;
 
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -25,8 +25,9 @@ class MessageBubble extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isUser ? colorScheme.primaryContainer : colorScheme.surfaceContainerHighest,
+          color: isUser ? AppTheme.surfaceRaised : AppTheme.surface,
           borderRadius: BorderRadius.circular(12),
+          border: isUser ? null : Border.all(color: AppTheme.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -37,23 +38,18 @@ class MessageBubble extends StatelessWidget {
             // copied on Linux) can carry \r\n or lone \r, which otherwise
             // renders visually compressed onto a single line.
             if (isUser)
-              Text(_normalizeLineBreaks(message.content))
+              Text(_normalizeLineBreaks(message.content), style: AppTheme.textTheme.bodyMedium)
             else
               MarkdownBody(
                 data: message.content,
                 selectable: true,
-                styleSheet: _markdownStyleSheet(context),
+                styleSheet: _markdownStyleSheet(),
                 builders: {'pre': _CodeBlockBuilder()},
               ),
             if (!isUser && message.model != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  message.model!.modelLabel,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
-                ),
+                child: Text(message.model!.modelLabel, style: AppTheme.textTheme.labelSmall),
               ),
           ],
         ),
@@ -64,26 +60,34 @@ class MessageBubble extends StatelessWidget {
 
 String _normalizeLineBreaks(String text) => text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
-MarkdownStyleSheet _markdownStyleSheet(BuildContext context) {
-  final theme = Theme.of(context);
-  final colorScheme = theme.colorScheme;
-  return MarkdownStyleSheet.fromTheme(theme).copyWith(
-    p: theme.textTheme.bodyMedium,
-    h1: theme.textTheme.titleLarge?.copyWith(color: colorScheme.primary, fontWeight: FontWeight.bold),
-    h2: theme.textTheme.titleMedium?.copyWith(color: colorScheme.primary, fontWeight: FontWeight.bold),
-    h3: theme.textTheme.titleSmall?.copyWith(color: colorScheme.primary, fontWeight: FontWeight.bold),
-    strong: const TextStyle(fontWeight: FontWeight.bold),
-    em: const TextStyle(fontStyle: FontStyle.italic),
-    code: TextStyle(
+// Hierarchy comes from weight/size, not color — the accent is reserved for
+// the send button and the active-model indicator (see AppTheme's doc), not
+// spread across every heading/blockquote a reply happens to contain.
+MarkdownStyleSheet _markdownStyleSheet() {
+  const textTheme = AppTheme.textTheme;
+  return MarkdownStyleSheet(
+    p: textTheme.bodyMedium,
+    h1: textTheme.titleLarge,
+    h2: textTheme.titleMedium,
+    h3: textTheme.titleSmall,
+    strong: const TextStyle(fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
+    em: const TextStyle(fontStyle: FontStyle.italic, color: AppTheme.textPrimary),
+    listBullet: textTheme.bodyMedium,
+    a: const TextStyle(color: AppTheme.textPrimary, decoration: TextDecoration.underline),
+    code: const TextStyle(
       fontFamily: 'monospace',
       fontSize: 13,
-      backgroundColor: colorScheme.surfaceContainerHighest,
-      color: colorScheme.onSurfaceVariant,
+      backgroundColor: AppTheme.surfaceRaised,
+      color: AppTheme.textPrimary,
     ),
     blockquoteDecoration: BoxDecoration(
-      color: colorScheme.primaryContainer.withAlpha(70),
-      border: Border(left: BorderSide(color: colorScheme.primary, width: 3)),
+      color: AppTheme.surfaceRaised,
+      border: const Border(left: BorderSide(color: AppTheme.borderStrong, width: 3)),
       borderRadius: BorderRadius.circular(4),
+    ),
+    blockquotePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    horizontalRuleDecoration: const BoxDecoration(
+      border: Border(top: BorderSide(color: AppTheme.border)),
     ),
     // Fenced/indented code blocks are rendered entirely by _CodeBlockBuilder
     // below (syntax highlighting, scroll, copy button) — strip the default
@@ -155,15 +159,13 @@ class _CodeBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
         color: const Color(0xFF282C34),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colorScheme.primary.withAlpha(90)),
+        border: Border.all(color: AppTheme.borderStrong),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(

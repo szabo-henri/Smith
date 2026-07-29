@@ -60,6 +60,28 @@ async def list_entities() -> list[dict]:
     ]
 
 
+@router.get("/conversations")
+async def list_conversations() -> list[dict]:
+    """Every recorded conversation *turn* (one user/assistant exchange each —
+    see memory/models.py's schema doc), oldest first. Turns sharing a
+    `session_id` belong to the same app session; the frontend groups them
+    into a single sidebar entry rather than this endpoint pre-grouping them,
+    consistent with how /entities and /relations hand back raw rows and let
+    the client shape the presentation.
+    """
+    return [
+        {
+            "id": conversation.id,
+            "session_id": conversation.session_id,
+            "model": conversation.model,
+            "started_at": conversation.started_at,
+            "ended_at": conversation.ended_at,
+            "transcript": conversation.transcript,
+        }
+        for conversation in models.get_conversations_since(models.DEFAULT_DB_PATH, None)
+    ]
+
+
 @router.post("/reset")
 async def reset_memory(payload: ResetConfirmation) -> dict[str, str]:
     """Wipes the entire knowledge graph — all 5 SQLite tables and the

@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Full vision, planned stack, and phase breakdown live in `docs/ARCHITECTURE.md`; `docs/CONTEXT_PROMPT.md` is a paste-in summary for starting new chats about the project. Read `docs/ARCHITECTURE.md` before making architectural decisions — the security model in particular (below) is treated as non-negotiable there.
 
-**Status**: Phase 0 (foundations) is done and Phase 1 (conversational core) is underway — chat streaming and manual/suggested multi-model routing work end-to-end. `actions/`, `memory/`, and `audio/` in the backend are still empty placeholder packages for Phases 2–4.
+**Status**: Phases 0–2 are done. Phase 3 (long-term memory) has its foundations built and validated — entity/relation extraction, storage, and a full-screen force-directed knowledge graph UI all work end-to-end — but recall isn't wired into live chat yet (`memory/query.py` is read-only retrieval groundwork, not yet called from the chat path). `audio/` is still an empty placeholder package for Phase 4.
 
 ## Commands
 
@@ -64,9 +64,21 @@ The Dart side mirrors this in `frontend/lib/models/model_key.dart` (`ModelKey.fa
 - The assistant message bubble is **not** pre-created when a message is sent; it's created lazily on the first `TokenEvent`, because a turn may pause on a `SuggestionEvent` first and no reply exists yet at send time.
 - `SuggestionCard`'s accept/dismiss actions both call `WebSocketClient.confirmModel(...)` to unblock the paused server-side turn — accept also updates `_selectedModel` so the switch sticks for future messages; dismiss does not.
 
+### Actions & consent (`backend/src/jarvis_backend/actions/`)
+
+Read-only filesystem actions only so far: `list_directory`, `read_file`, `search_files` (`filesystem.py`), sandboxed to `whitelisted_folders` (default `~/Documents/Smith`) via `sandbox.py`, which resolves and validates every path — never trusts a raw one. `registry.py` is the only place a model's function-call name turns into an actual call (`ACTIONS` dispatch dict plus the Ollama `tools` schema) — no `eval`/`exec` anywhere. `consent.py` tracks per-session, per-folder accept/deny state: the first request to a new folder blocks on a UI prompt; a refusal only blocks that turn, a fresh request re-prompts. Every action — including reads, refusals, and out-of-sandbox attempts — is logged to `jarvis_audit.db` via `audit.py`.
+
+`qwen2.5-coder:14b` never returns a structured `message.tool_calls` from Ollama — it streams the call as raw JSON text in `message.content` (sometimes wrapped in a markdown code fence), a known Ollama-ecosystem limitation, not a bug in this codebase. `websocket.py` detects and parses this degraded form. `tools` is omitted from the payload after a tool call has already happened *within the same reply round* (otherwise the model just re-emits the same call in a loop), but is still sent fresh on every new conversation turn.
+
+### Memory & knowledge graph (`backend/src/jarvis_backend/memory/` + `frontend/lib/screens/knowledge_graph_screen.dart`)
+
+`models.py` defines the schema (`entities`/`relations`/`entity_history`/`extraction_runs`/`conversations`, in `jarvis_memory.db`) — updates never silently overwrite, they append to `entity_history`. Conversations are recorded fire-and-forget from `websocket.py` (no added chat latency), only the final user-visible exchange, never intermediate tool-calling rounds. `extraction.py` is a manually-triggered (`POST /memory/extract`) batch job: one structured-output Ollama call per unprocessed conversation, using a heavily-tuned system prompt (exhaustiveness, granularity, few-shot, mandatory entity anchoring, plus an explicit carve-out so a plain filesystem *consultation* doesn't turn into a "dossier"/"fichier" entity). `vector_store.py` embeds entities into ChromaDB; `query.py` is read-only semantic retrieval over that store — built, but **not yet called from the live chat path**, so nothing from long-term memory currently informs an in-progress conversation.
+
+The frontend's `KnowledgeGraphScreen` renders the graph full-screen via `graphview`'s force-directed layout inside an `InteractiveViewer`: node size/color driven by degree and type, "dossier"/"fichier" entities visually demoted (smaller, desaturated) as structural byproducts rather than personal knowledge, edges clipped to the actual node circle via a custom `EdgeRenderer` (graphview's own clips to the node's rectangular layout box, not its visible circle), and node labels rendered in a separate screen-anchored overlay — not inside the transformed graph content — so they stay a constant, legible size regardless of zoom instead of scaling with it.
+
 ### Backend module layout (`backend/src/jarvis_backend/`)
 
-`main.py` mounts `api/routes.py` (`/health`) and `api/websocket.py` (`/ws/chat`) onto the FastAPI app. `config.py` uses `pydantic-settings` for `host`/`port`/`ollama_url`/`whitelisted_folders` (env-prefixed `JARVIS_`, `.env`-loadable). `actions/`, `memory/`, `audio/` are intentionally-empty packages reserved for Phases 2–4 — don't build into them until those phases start.
+`main.py` mounts `api/routes.py` (`/health`), `api/websocket.py` (`/ws/chat`), and `api/memory.py` (`/memory/*`) onto the FastAPI app. `config.py` uses `pydantic-settings` for `host`/`port`/`ollama_url`/`whitelisted_folders`/`memory_db_path`/`extraction_model` (env-prefixed `JARVIS_`, `.env`-loadable). `audio/` is still an intentionally-empty package reserved for Phase 4 — don't build into it until that phase starts.
 
 ## Non-negotiable security model
 
@@ -82,9 +94,9 @@ Core design constraint for the whole project (see `docs/ARCHITECTURE.md` §4 for
 ## Development phases
 
 0. **Foundations** (done) — project structure, FastAPI + WebSocket, minimal Ollama chat.
-1. **Conversational core** (in progress) — streaming chat UI, manual/suggested model routing (done); short-term session memory still open.
-2. **Security & actions** — whitelisted action catalog (read-only file actions first), confirmation system, audit logs.
-3. **Long-term memory** — ChromaDB + SQLite, RAG for cross-session recall.
+1. **Conversational core** (done) — streaming chat UI, manual/suggested model routing, short-term session memory (conversation history).
+2. **Security & actions** (done) — whitelisted read-only action catalog, per-session confirmation system, audit logs.
+3. **Long-term memory** (foundations done, recall not yet wired in) — ChromaDB + SQLite, manual extraction, full-screen knowledge graph UI. RAG-based recall into live chat (`memory/query.py`) is built but not yet called from the conversation path.
 4. **Voice** — Whisper STT, Piper/XTTS TTS.
 5. **Extended actions** — file move/organize, launching programs, whitelisted internet access.
 6. **Automation** — scheduled/event-triggered tasks.

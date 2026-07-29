@@ -29,6 +29,16 @@ _ACTION_REASONS = {
     "search_files": "rechercher dans ce dossier",
 }
 
+# Seeded as the first message of every connection's history — without this,
+# qwen2.5-coder:14b occasionally answers in character as "Claude, made by
+# Anthropic" instead of its actual identity, since nothing in the request
+# otherwise tells it who it's supposed to be. Deliberately minimal: just
+# enough to stabilize identity, not a personality/behavior spec.
+_IDENTITY_SYSTEM_PROMPT = (
+    "Tu es Nemo, l'assistant personnel local de Henri. Réponds en français, "
+    "de manière directe et utile."
+)
+
 
 def _resolve_model_key(raw: str | None) -> str:
     return raw if raw in AVAILABLE_MODELS else DEFAULT_MODEL
@@ -56,7 +66,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
     """
     await websocket.accept()
     session_id = str(uuid.uuid4())
-    messages: list[dict] = []
+    messages: list[dict] = [{"role": "system", "content": _IDENTITY_SYSTEM_PROMPT}]
     # Fire-and-forget conversation-recording tasks (see
     # _schedule_conversation_recording) — kept referenced so asyncio doesn't
     # garbage-collect them mid-write; discarded as each finishes.
@@ -152,7 +162,7 @@ async def _run_turn(websocket: WebSocket, messages: list[dict], model_tag: str, 
                 denied_rounds.append((assistant_index, tool_index))
 
     _scrub_denied_rounds(messages, denied_rounds)
-    limit_notice = "\n\n[JARVIS a atteint la limite d'appels d'outils pour cette réponse.]"
+    limit_notice = "\n\n[Nemo a atteint la limite d'appels d'outils pour cette réponse.]"
     await websocket.send_json({"type": "token", "content": limit_notice})
     return limit_notice
 
@@ -180,7 +190,7 @@ def _schedule_conversation_recording(
     result. A failure to record is logged, not surfaced to the client —
     losing a memory-extraction input is not a chat-breaking problem.
     """
-    transcript = f"Henri : {user_text}\nJARVIS : {assistant_text}"
+    transcript = f"Henri : {user_text}\nNemo : {assistant_text}"
 
     task = asyncio.create_task(
         asyncio.to_thread(
@@ -272,7 +282,7 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
                 "project_path": consent.display_path(project, allowed_roots),
                 "action_name": name,
                 "reason": (
-                    f"JARVIS souhaite {_ACTION_REASONS.get(name, 'accéder à ce dossier')} "
+                    f"Nemo souhaite {_ACTION_REASONS.get(name, 'accéder à ce dossier')} "
                     "pour répondre à votre question."
                 ),
             }

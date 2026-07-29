@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 /// Shown when the backend needs explicit per-project filesystem access
-/// consent (`{"type": "consent_request", ...}`). Deliberately styled
-/// differently from [SuggestionCard] — different color and icon — so a
-/// model-quality suggestion is never mistaken for a real access request.
+/// consent (`{"type": "consent_request", ...}`). Deliberately styled with
+/// *more* visual weight than [SuggestionCard] (stronger border, brighter
+/// icon/title) rather than a different hue — there's only one accent color
+/// in this theme, so hierarchy between "soft suggestion" and "real access
+/// request" comes from contrast/weight, not color, and a real request must
+/// never be mistaken for a dismissible nudge.
 class ConsentCard extends StatefulWidget {
   const ConsentCard({
     super.key,
@@ -38,13 +43,12 @@ class _ConsentCardState extends State<ConsentCard> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      color: colorScheme.secondaryContainer,
+      color: AppTheme.surfaceRaised,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colorScheme.secondary),
+        side: const BorderSide(color: AppTheme.borderStrong, width: 1.4),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -54,20 +58,18 @@ class _ConsentCardState extends State<ConsentCard> {
           children: [
             Row(
               children: [
-                Icon(Icons.folder_shared_outlined, color: colorScheme.onSecondaryContainer),
+                const Icon(Icons.folder_shared_outlined, color: AppTheme.textPrimary, size: 20),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     'Accès demandé : ${widget.projectPath}',
-                    style: Theme.of(
-                      context,
-                    ).textTheme.titleSmall?.copyWith(color: colorScheme.onSecondaryContainer),
+                    style: AppTheme.textTheme.titleSmall,
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 4),
-            Text(widget.reason),
+            Text(widget.reason, style: AppTheme.textTheme.bodyMedium),
             const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,

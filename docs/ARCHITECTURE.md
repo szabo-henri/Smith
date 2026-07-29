@@ -22,7 +22,7 @@ Un assistant qui :
 |---|---|---|
 | Frontend | Flutter (desktop Linux) | Déjà commencé, un seul framework UI à maîtriser |
 | Backend/Orchestrateur | Python (FastAPI + WebSocket) | Écosystème IA/LLM natif, gère Ollama/Whisper/TTS/RAG facilement |
-| LLM local | Qwen2.5-Coder 32B via Ollama | Déjà en place sur la machine d'Henri |
+| LLM local | Ollama : `qwen2.5-coder:14b` ("Rapide", par défaut) + `qwen3-coder:30b` ("Approfondi", MoE ~3.3B actifs) | Routing manuel entre les deux via l'UI (boutons Rapide/Approfondi + suggestion contextuelle) — jamais de switch automatique |
 | LLM cloud (optionnel, fallback) | API Claude, activable manuellement | Pour tâches complexes hors capacité du modèle local — jamais par défaut |
 | STT (voix → texte) | Whisper (local) | Tourne bien sur RTX 5080, gratuit, précis |
 | TTS (texte → voix) | Piper (rapide/léger) ou XTTS (plus naturel) | À trancher selon latence acceptable |
@@ -52,28 +52,33 @@ Orchestrateur Python (FastAPI)
   - **Auto** (lecture seule : lister fichiers, lire contenu, rechercher) → exécution immédiate
   - **Confirmation simple** (déplacer/renommer un fichier, ouvrir une app) → confirmation orale ou clic
   - **Confirmation stricte** (supprimer, exécuter un script inconnu, modifier des fichiers systèmes) → confirmation explicite détaillée, jamais de suppression définitive (passage corbeille)
-- **Sandboxing filesystem** : accès restreint à une liste de dossiers whitelistés au départ (`~/Projects`, `~/Documents`, etc.) — pas accès à `/` en entier, jamais à `/etc`, `/root`, config système.
+- **Sandboxing filesystem** : accès restreint à une liste de dossiers whitelistés (`~/Documents/Smith` par défaut actuellement) — pas accès à `/` en entier, jamais à `/etc`, `/root`, config système.
 - **Logs d'audit** : chaque action (même en lecture) est journalisée avec timestamp, horodatage, raison invoquée par le LLM.
 - **Pas d'accès réseau sortant non contrôlé** : whitelist de domaines pour la recherche web, pas de requêtes HTTP arbitraires générées par le LLM.
 - Accès Internet et exécution de programmes = fonctionnalités *après* que le socle sécurité + sandboxing soit solide, pas en même temps.
 
 ## 5. Phasage du développement
 
-**Phase 0 — Fondations (cette phase)**
-- Structure du projet, environnement Python + Flutter, connexion WebSocket basique.
-- LLM layer minimal : chat texte simple avec Ollama/Qwen2.5-Coder.
+**Phase 0 — Fondations ✅ Terminée**
+- Structure du projet, environnement Python (`uv`) + Flutter, connexion WebSocket basique.
+- LLM layer minimal : chat texte simple avec Ollama.
 
-**Phase 1 — Cœur conversationnel**
-- Chat texte complet : affichage code/raisonnement/diffs dans l'UI Flutter.
-- Mémoire courte terme (contexte de session).
+**Phase 1 — Cœur conversationnel ✅ Terminée**
+- Chat texte streamé, rendu Markdown + coloration syntaxique dans les bulles.
+- Routing manuel entre deux modèles (`qwen2.5-coder:14b` "Rapide" / `qwen3-coder:30b` "Approfondi"), avec suggestion contextuelle jamais automatique.
+- Mémoire courte terme (historique de conversation dans le tour en cours).
 
-**Phase 2 — Sécurité & Actions**
-- Catalogue d'actions whitelistées (lecture fichiers d'abord, uniquement).
-- Système de confirmation (UI + logique).
-- Logs d'audit.
+**Phase 2 — Sécurité & Actions ✅ Terminée et validée**
+- Catalogue d'actions whitelistées, en lecture seule pour l'instant (`list_directory`, `read_file`, `search_files`), sandboxées sur les dossiers whitelistés.
+- Consentement par session (bulle Accepter/Refuser, un refus ne bloque que le tour en cours).
+- Logs d'audit SQLite (`jarvis_audit.db`) de chaque action, y compris refus et tentatives hors sandbox.
+- Contournement documenté d'une limitation d'Ollama : `qwen2.5-coder:14b` ne renvoie jamais de `tool_calls` structuré, l'appel de fonction arrive en JSON brut dans le texte streamé.
 
-**Phase 3 — Mémoire longue terme**
-- ChromaDB + SQLite, RAG pour rappel de contexte entre sessions.
+**Phase 3 — Mémoire longue terme 🔄 Fondations posées et validées, recall pas encore branché**
+- SQLite (`jarvis_memory.db` : entities / relations / entity_history / extraction_runs / conversations) + ChromaDB pour la recherche sémantique.
+- Enregistrement automatique des conversations (fire-and-forget), extraction manuelle par LLM avec structured output JSON.
+- Panneau mémoire + toile de connaissances plein écran (style Obsidian) dans l'UI Flutter, layout force-directed, entités structurelles (dossier/fichier) visuellement démotées.
+- **Reste à faire** : le RAG pour rappel de contexte entre sessions n'est pas encore branché sur le chat — la récupération sémantique existe (lecture seule) mais n'est pas encore appelée depuis le flux de conversation ; extraction encore manuelle (pas d'automatisation planifiée pour l'instant).
 
 **Phase 4 — Voix**
 - Whisper (STT) intégré.
@@ -93,9 +98,12 @@ Orchestrateur Python (FastAPI)
 - Le nom (collision avec le projet Smith existant, hand-tracking window manager — projet différent, pas de fusion prévue).
 - Le code Flutter existant (`lib/main.dart`) sera revu à la Phase 0/1 — probablement repris partiellement plutôt que jeté entièrement, à évaluer.
 
-## 7. Questions ouvertes à trancher en Phase 0
+## 7. Questions ouvertes
 
-- Nom définitif du projet (JARVIS littéral, ou autre ?).
+Tranchées depuis la Phase 0 :
+- Nom définitif : **JARVIS**.
+- Dossiers whitelistés par défaut : `~/Documents/Smith` (le repo lui-même) — à étendre plus tard si besoin.
+- Format des logs d'audit : **SQLite dédié** (`jarvis_audit.db`).
+
+Encore ouvertes (Phase 4, pas encore abordée) :
 - Piper vs XTTS pour le TTS (latence vs naturel).
-- Structure exacte des dossiers whitelistés par défaut.
-- Format des logs d'audit (fichier local simple vs SQLite dédié).
