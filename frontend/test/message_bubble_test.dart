@@ -20,7 +20,9 @@ def hello():
 ''';
 
 void main() {
-  testWidgets('MessageBubble renders assistant Markdown with a code block without error', (
+  testWidgets(
+      'MessageBubble renders assistant Markdown with a code block without error',
+      (
     tester,
   ) async {
     final message = ChatMessage(
@@ -35,11 +37,14 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byType(MessageBubble), findsOneWidget);
-    // The code block's copy button confirms the custom builder actually ran.
-    expect(find.byIcon(Icons.copy), findsOneWidget);
+    // One "[copier]" for the whole response block, one for the code block
+    // inside it — both present in the tree (hover-gated via Opacity, not
+    // conditionally built), confirming the custom code-block builder ran.
+    expect(find.text('[copier]'), findsNWidgets(2));
   });
 
-  testWidgets('MessageBubble tolerates an unterminated code fence (mid-stream)', (tester) async {
+  testWidgets('MessageBubble tolerates an unterminated code fence (mid-stream)',
+      (tester) async {
     final message = ChatMessage(
       role: ChatRole.assistant,
       content: '```python\ndef hello():\n    print("hi"',

@@ -4,11 +4,11 @@ import '../theme/app_theme.dart';
 
 /// Shown when the backend needs explicit per-project filesystem access
 /// consent (`{"type": "consent_request", ...}`). Deliberately styled with
-/// *more* visual weight than [SuggestionCard] (stronger border, brighter
-/// icon/title) rather than a different hue — there's only one accent color
-/// in this theme, so hierarchy between "soft suggestion" and "real access
-/// request" comes from contrast/weight, not color, and a real request must
-/// never be mistaken for a dismissible nudge.
+/// *more* visual weight than [SuggestionCard] — an amber border and an
+/// explicit `[EN ATTENTE DE CONFIRMATION]` status line — rather than a
+/// different hue for the body text; the accent stays reserved for "this is
+/// the one thing on screen actually waiting on you," so a real access
+/// request must never be mistaken for a dismissible nudge.
 class ConsentCard extends StatefulWidget {
   const ConsentCard({
     super.key,
@@ -46,9 +46,9 @@ class _ConsentCardState extends State<ConsentCard> {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       color: AppTheme.surfaceRaised,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: AppTheme.borderStrong, width: 1.4),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: AppTheme.accent, width: 1.4),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -56,9 +56,19 @@ class _ConsentCardState extends State<ConsentCard> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            Text(
+              '[EN ATTENTE DE CONFIRMATION]',
+              style: AppTheme.textTheme.labelSmall?.copyWith(
+                color: AppTheme.accent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
             Row(
               children: [
-                const Icon(Icons.folder_shared_outlined, color: AppTheme.textPrimary, size: 20),
+                Text('●',
+                    style: AppTheme.textTheme.bodyMedium
+                        ?.copyWith(color: AppTheme.accent)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

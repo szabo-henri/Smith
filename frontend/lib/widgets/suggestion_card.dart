@@ -28,9 +28,9 @@ class SuggestionCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       color: AppTheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: AppTheme.border),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.zero,
+        side: BorderSide(color: AppTheme.border),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -40,9 +40,12 @@ class SuggestionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Icon(Icons.psychology_outlined, color: AppTheme.textSecondary, size: 20),
+                Text('○',
+                    style: AppTheme.textTheme.bodyMedium
+                        ?.copyWith(color: AppTheme.textSecondary)),
                 const SizedBox(width: 8),
-                Expanded(child: Text(reason, style: AppTheme.textTheme.bodyMedium)),
+                Expanded(
+                    child: Text(reason, style: AppTheme.textTheme.bodyMedium)),
               ],
             ),
             const SizedBox(height: 8),

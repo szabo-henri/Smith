@@ -3,12 +3,14 @@ import 'package:flutter/material.dart';
 import '../models/model_key.dart';
 import '../theme/app_theme.dart';
 
-/// Toggle between the two models, styled as a physical indicator light
-/// rather than a filled segmented button: each option shows a small dot
-/// that lights up amber when selected, dim gray otherwise — with a subtle
-/// shadow only on the lit dot, never a permanent glow. The lit dot pulses
-/// gently while a reply is streaming and stays static the rest of the
-/// time, per the "no permanent animation" design constraint.
+/// Toggle between the two models, styled as ASCII indicator glyphs rather
+/// than a filled segmented button or round dot: `■` (filled) marks the
+/// active model, `□` (hollow) the inactive one — square glyphs, square hit
+/// areas, no glow/shadow. (Not `▮`/`▯`: JetBrains Mono has no glyphs for
+/// those code points and silently tofu-boxes them — verified via
+/// fontTools' cmap before picking `■`/`□` instead.) The active glyph pulses
+/// gently while a reply is streaming and stays static the rest of the time,
+/// per the "no permanent animation" design constraint.
 class ModelSelector extends StatelessWidget {
   const ModelSelector({
     super.key,
@@ -57,13 +59,15 @@ class _ModelOption extends StatefulWidget {
   State<_ModelOption> createState() => _ModelOptionState();
 }
 
-class _ModelOptionState extends State<_ModelOption> with SingleTickerProviderStateMixin {
+class _ModelOptionState extends State<_ModelOption>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _pulseController;
 
   @override
   void initState() {
     super.initState();
-    _pulseController = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _pulseController = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 900));
     _syncAnimation();
   }
 
@@ -97,7 +101,6 @@ class _ModelOptionState extends State<_ModelOption> with SingleTickerProviderSta
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(16),
           onTap: widget.onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -107,24 +110,17 @@ class _ModelOptionState extends State<_ModelOption> with SingleTickerProviderSta
                 AnimatedBuilder(
                   animation: _pulseController,
                   builder: (context, _) {
-                    final pulseAlpha = widget.pulsing ? 0.55 + 0.45 * _pulseController.value : 1.0;
-                    return Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
+                    final pulseAlpha = widget.pulsing
+                        ? 0.55 + 0.45 * _pulseController.value
+                        : 1.0;
+                    return Text(
+                      widget.active ? '■' : '□',
+                      style: TextStyle(
+                        fontFamily: AppTheme.monoFontFamily,
+                        fontSize: 13,
                         color: widget.active
                             ? AppTheme.accent.withValues(alpha: pulseAlpha)
                             : AppTheme.textMuted,
-                        boxShadow: widget.active
-                            ? [
-                                BoxShadow(
-                                  color: AppTheme.accent.withValues(alpha: 0.5 * pulseAlpha),
-                                  blurRadius: 5,
-                                  spreadRadius: 1,
-                                ),
-                              ]
-                            : null,
                       ),
                     );
                   },
@@ -133,9 +129,13 @@ class _ModelOptionState extends State<_ModelOption> with SingleTickerProviderSta
                 Text(
                   widget.modelKey.displayName,
                   style: TextStyle(
+                    fontFamily: AppTheme.monoFontFamily,
                     fontSize: 13,
-                    fontWeight: widget.active ? FontWeight.w600 : FontWeight.w400,
-                    color: widget.active ? AppTheme.textPrimary : AppTheme.textSecondary,
+                    fontWeight:
+                        widget.active ? FontWeight.w600 : FontWeight.w400,
+                    color: widget.active
+                        ? AppTheme.textPrimary
+                        : AppTheme.textSecondary,
                   ),
                 ),
               ],

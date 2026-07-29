@@ -62,16 +62,16 @@ class _ConversationSidebarState extends State<ConversationSidebar> {
           children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: OutlinedButton.icon(
+              child: OutlinedButton(
                 onPressed: widget.onNewConversation,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Nouvelle conversation'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.textPrimary,
                   side: const BorderSide(color: AppTheme.borderStrong),
                   padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.zero),
                 ),
+                child: const Text('+ nouvelle conversation'),
               ),
             ),
             const Divider(height: 1),
@@ -87,7 +87,8 @@ class _ConversationSidebarState extends State<ConversationSidebar> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: Text(_error!, style: AppTheme.textTheme.bodySmall, textAlign: TextAlign.center),
+          child: Text(_error!,
+              style: AppTheme.textTheme.bodySmall, textAlign: TextAlign.center),
         ),
       );
     }
@@ -104,20 +105,36 @@ class _ConversationSidebarState extends State<ConversationSidebar> {
         ),
       );
     }
+    final groups = groupSessionsByDatePeriod(sessions);
     return ListView.builder(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      itemCount: sessions.length,
+      itemCount: groups.length,
       itemBuilder: (context, index) {
-        final session = sessions[index];
-        return ListTile(
-          onTap: () => widget.onSelectSession(session),
-          title: Text(
-            session.preview,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: AppTheme.textTheme.bodyMedium,
-          ),
-          subtitle: Text(_formatTimestamp(session.lastActivityAt), style: AppTheme.textTheme.labelSmall),
+        final (period, groupSessions) = groups[index];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text(
+                datePeriodLabel(period).toUpperCase(),
+                style:
+                    AppTheme.textTheme.labelSmall?.copyWith(letterSpacing: 1.0),
+              ),
+            ),
+            for (final session in groupSessions)
+              ListTile(
+                onTap: () => widget.onSelectSession(session),
+                title: Text(
+                  session.preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.textTheme.bodyMedium,
+                ),
+                subtitle: Text(_formatTimestamp(session.lastActivityAt),
+                    style: AppTheme.textTheme.labelSmall),
+              ),
+          ],
         );
       },
     );
@@ -127,8 +144,11 @@ class _ConversationSidebarState extends State<ConversationSidebar> {
 String _formatTimestamp(DateTime utc) {
   final local = utc.toLocal();
   final now = DateTime.now();
-  final sameDay = local.year == now.year && local.month == now.month && local.day == now.day;
-  final time = '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  final sameDay = local.year == now.year &&
+      local.month == now.month &&
+      local.day == now.day;
+  final time =
+      '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   if (sameDay) return "Aujourd'hui · $time";
   final day = local.day.toString().padLeft(2, '0');
   final month = local.month.toString().padLeft(2, '0');

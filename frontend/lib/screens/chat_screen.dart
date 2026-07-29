@@ -10,6 +10,7 @@ import '../widgets/chat_input_bar.dart';
 import '../widgets/consent_card.dart';
 import '../widgets/conversation_sidebar.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/ollama_status_indicator.dart';
 import '../widgets/suggestion_card.dart';
 import '../widgets/welcome_view.dart';
 import 'memory_panel.dart';
@@ -49,6 +50,12 @@ class _ChatScreenState extends State<ChatScreen> {
   /// banner is what keeps that limitation from being silently misleading.
   bool _viewingHistory = false;
 
+  /// Set the moment the in-flight assistant message is first created (the
+  /// first token of this turn), read back on [DoneEvent] to compute
+  /// [ChatMessage.generationDuration] — see that field's doc for why the
+  /// clock starts there rather than at send time.
+  DateTime? _generationStartedAt;
+
   @override
   void initState() {
     super.initState();
@@ -80,8 +87,12 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() {
           final last = _messages.isEmpty ? null : _messages.last;
           if (last == null || last.role != ChatRole.assistant) {
+            _generationStartedAt = DateTime.now();
             _messages.add(
-              ChatMessage(role: ChatRole.assistant, content: content, model: _activeGenerationModel),
+              ChatMessage(
+                  role: ChatRole.assistant,
+                  content: content,
+                  model: _activeGenerationModel),
             );
           } else {
             last.content += content;
@@ -98,6 +109,14 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() {
           _isStreaming = false;
           _activeGenerationModel = null;
+          final startedAt = _generationStartedAt;
+          final last = _messages.isEmpty ? null : _messages.last;
+          if (startedAt != null &&
+              last != null &&
+              last.role == ChatRole.assistant) {
+            last.generationDuration = DateTime.now().difference(startedAt);
+          }
+          _generationStartedAt = null;
         });
     }
   }
@@ -142,7 +161,8 @@ class _ChatScreenState extends State<ChatScreen> {
     final consent = _pendingConsent;
     if (consent == null) return;
     setState(() => _pendingConsent = null);
-    _wsClient.respondToConsent(projectPath: consent.projectPath, granted: granted);
+    _wsClient.respondToConsent(
+        projectPath: consent.projectPath, granted: granted);
   }
 
   /// Tears down the current connection and opens a fresh one: a new
@@ -214,6 +234,8 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         title: const Text('Nemo'),
         actions: [
+          const OllamaStatusIndicator(),
+          const SizedBox(width: 16),
           // Builder gives a context below this Scaffold, needed for
           // Scaffold.of(context) to find it and open the endDrawer.
           Builder(
@@ -243,7 +265,11 @@ class _ChatScreenState extends State<ChatScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            children: [const WelcomeView(), const SizedBox(height: 28), _buildInputBar()],
+            children: [
+              const WelcomeView(),
+              const SizedBox(height: 28),
+              _buildInputBar()
+            ],
           ),
         ),
       ),
@@ -258,7 +284,8 @@ class _ChatScreenState extends State<ChatScreen> {
             controller: _scrollController,
             padding: const EdgeInsets.symmetric(vertical: 8),
             itemCount: _messages.length,
-            itemBuilder: (context, index) => MessageBubble(message: _messages[index]),
+            itemBuilder: (context, index) =>
+                MessageBubble(message: _messages[index]),
           ),
         ),
         if (_viewingHistory) _buildHistoryBanner(),

@@ -3,8 +3,12 @@ import 'model_key.dart';
 enum ChatRole { user, assistant }
 
 class ChatMessage {
-  ChatMessage({required this.role, required this.content, DateTime? timestamp, this.model})
-    : timestamp = timestamp ?? DateTime.now();
+  ChatMessage(
+      {required this.role,
+      required this.content,
+      DateTime? timestamp,
+      this.model})
+      : timestamp = timestamp ?? DateTime.now();
 
   final ChatRole role;
 
@@ -15,4 +19,11 @@ class ChatMessage {
 
   /// Which model generated this reply, for display. Null for user messages.
   final ModelKey? model;
+
+  /// How long this reply took to generate — from the first streamed token
+  /// to the server's "done" frame (so it reflects actual generation time,
+  /// not any time spent waiting on a suggestion/consent decision). Set once
+  /// generation finishes; null for user messages and for an assistant
+  /// message still streaming in.
+  Duration? generationDuration;
 }
