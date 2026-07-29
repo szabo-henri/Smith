@@ -110,7 +110,10 @@ class _KeyboardHint extends StatelessWidget {
 /// never suggest a working feature. Grayed out, and a tap surfaces an
 /// explicit "not yet available" message rather than silently doing nothing
 /// (which would read as broken) or pretending to listen (which would be
-/// misleading).
+/// misleading). Styled as a text badge — same square-border/JetBrains Mono
+/// language as `[copier]`/`[EN ATTENTE DE CONFIRMATION]` — rather than an
+/// icon, so it never depends on the Material Icons font actually being
+/// present in the build.
 class _VoiceModeButton extends StatelessWidget {
   const _VoiceModeButton();
 
@@ -126,9 +129,12 @@ class _VoiceModeButton extends StatelessWidget {
               const SnackBar(content: Text('Mode vocal — bientôt disponible')),
             );
           },
-          child: const Padding(
-            padding: EdgeInsets.all(6),
-            child: Icon(Icons.mic_none, size: 18, color: AppTheme.textMuted),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+                color: AppTheme.surfaceRaised,
+                border: Border.all(color: AppTheme.border)),
+            child: Text('[VOICE]', style: AppTheme.textTheme.labelSmall),
           ),
         ),
       ),
@@ -150,10 +156,18 @@ class _SendButton extends StatelessWidget {
         onTap: enabled ? onTap : null,
         child: Padding(
           padding: const EdgeInsets.all(9),
-          child: Icon(
-            Icons.arrow_upward,
-            size: 18,
-            color: enabled ? AppTheme.onAccent : AppTheme.textMuted,
+          // Text glyph, not Icon(Icons.arrow_upward, ...) — rendered as a
+          // garbled character when the Material Icons font failed to load
+          // in a real build. '↑' comes from the same bundled JetBrains Mono
+          // used everywhere else, so it can't hit that failure mode.
+          child: Text(
+            '↑',
+            style: TextStyle(
+              fontFamily: AppTheme.monoFontFamily,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: enabled ? AppTheme.onAccent : AppTheme.textMuted,
+            ),
           ),
         ),
       ),
