@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../core/voice_recorder.dart';
 import '../theme/app_theme.dart';
+import '../widgets/drifting_particles_background.dart';
 import '../widgets/nemo_sphere.dart';
 
 enum _LocalState { idle, recording, transcribing }
@@ -134,66 +135,79 @@ class _VoiceModeScreenState extends State<VoiceModeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // Sized off *this screen's own* available height rather than a
-            // flat constant, so bumping the sphere up can't clip/overflow
-            // on a smaller window — the fixed chrome around it (close
-            // button row, spacing, status label, bottom margin) stays the
-            // same regardless of size, so the fraction is tuned against
-            // that budget: comfortably larger than the old fixed 260 at
-            // the app's default 1280x720 window (~350 vs 260), while
-            // still shrinking gracefully on a smaller one instead of
-            // pushing content off-screen.
-            final sphereSize = (constraints.maxHeight * 0.48).clamp(220.0, 420.0);
-            return Column(
-              children: [
-                Align(
-                  alignment: Alignment.topRight,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: _CloseButton(
-                      onTap: () => Navigator.of(context).maybePop(),
-                    ),
-                  ),
-                ),
-                const Spacer(),
-                ValueListenableBuilder<NemoOrbState>(
-                  valueListenable: widget.turnState,
-                  builder: (context, remoteState, _) {
-                    final state = _resolveDisplayState(remoteState);
+      // Lifted above the Stack (rather than scoped to just the sphere
+      // Column, as before) so `state` — and the color derived from it —
+      // is shared between the sphere itself and the drifting-particles
+      // background beneath it, keeping both in visual sync.
+      body: ValueListenableBuilder<NemoOrbState>(
+        valueListenable: widget.turnState,
+        builder: (context, remoteState, _) {
+          final state = _resolveDisplayState(remoteState);
+          return Stack(
+            children: [
+              // Behind everything, filling the whole window (not just the
+              // SafeArea content) — a background decoration, not part of
+              // the interactive layout.
+              Positioned.fill(child: DriftingParticlesBackground(state: state)),
+              SafeArea(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    // Sized off *this screen's own* available height rather
+                    // than a flat constant, so bumping the sphere up can't
+                    // clip/overflow on a smaller window — the fixed chrome
+                    // around it (close button row, spacing, status label,
+                    // bottom margin) stays the same regardless of size, so
+                    // the fraction is tuned against that budget: comfortably
+                    // larger than the old fixed 260 at the app's default
+                    // 1280x720 window (~350 vs 260), while still shrinking
+                    // gracefully on a smaller one instead of pushing content
+                    // off-screen.
+                    final sphereSize = (constraints.maxHeight * 0.48).clamp(220.0, 420.0);
                     return Column(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        GestureDetector(
-                          onTap: _handleTap,
-                          child: StreamBuilder<double>(
-                            stream: _amplitudeStream,
-                            initialData: 0.0,
-                            builder: (context, snapshot) => NemoSphere(
-                              state: state,
-                              amplitude: snapshot.data ?? 0.0,
-                              size: sphereSize,
+                        Align(
+                          alignment: Alignment.topRight,
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: _CloseButton(
+                              onTap: () => Navigator.of(context).maybePop(),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 32),
-                        Text(
-                          _statusLabel(state),
-                          style: AppTheme.textTheme.bodyMedium
-                              ?.copyWith(color: AppTheme.textSecondary),
+                        const Spacer(),
+                        Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            GestureDetector(
+                              onTap: _handleTap,
+                              child: StreamBuilder<double>(
+                                stream: _amplitudeStream,
+                                initialData: 0.0,
+                                builder: (context, snapshot) => NemoSphere(
+                                  state: state,
+                                  amplitude: snapshot.data ?? 0.0,
+                                  size: sphereSize,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 32),
+                            Text(
+                              _statusLabel(state),
+                              style: AppTheme.textTheme.bodyMedium
+                                  ?.copyWith(color: AppTheme.textSecondary),
+                            ),
+                          ],
                         ),
+                        const Spacer(),
+                        const SizedBox(height: 32),
                       ],
                     );
                   },
                 ),
-                const Spacer(),
-                const SizedBox(height: 32),
-              ],
-            );
-          },
-        ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

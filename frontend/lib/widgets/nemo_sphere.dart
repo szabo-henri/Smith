@@ -24,6 +24,75 @@ const _respondingColor = Color(0xFF00E676);
 /// exists for other reasons. This enum itself carries no app logic.
 enum NemoOrbState { idle, listening, thinking, responding }
 
+/// The mascot's own per-state color, exposed so other widgets that want to
+/// visually echo the sphere's current state — e.g. `DriftingParticlesBackground`
+/// behind it in `VoiceModeScreen` — read from the same single palette
+/// instead of guessing/duplicating these values.
+Color orbStateColor(NemoOrbState state) => switch (state) {
+      NemoOrbState.idle => _idleColor,
+      NemoOrbState.listening => _listeningColor,
+      NemoOrbState.thinking => _thinkingColor,
+      NemoOrbState.responding => _respondingColor,
+    };
+
+/// Smoothly animates between successive [NemoOrbState] colors, instead of
+/// snapping instantly — shared by `NemoSphere` and
+/// `DriftingParticlesBackground` so a state change reads as one coordinated
+/// fade across every layer (membrane, nucleus, and the drifting background
+/// particles) rather than each layer snapping or fading on its own
+/// schedule. Deliberately not an `AnimationController`: both owners already
+/// drive their own raw per-frame `Ticker` for their own animation
+/// (rotation/pulse, drift), so this rides that same per-frame `dt` via
+/// [advance] rather than running a second, independent animation clock
+/// alongside it.
+class OrbColorAnimator {
+  OrbColorAnimator(NemoOrbState initial)
+      : _fromColor = orbStateColor(initial),
+        _toColor = orbStateColor(initial),
+        _state = initial,
+        _elapsedSeconds = _durationSeconds;
+
+  // Long enough to read as a deliberate, elegant fade rather than a quick
+  // flash (the 800-1200ms range a fast state flip like idle->listening
+  // should still feel composed in), short enough not to visibly lag behind
+  // fast state churn like rapid tap-to-talk cycles. Ease-in-out rather than
+  // linear so the fade eases into and out of motion instead of moving at a
+  // constant, mechanical rate.
+  static const _durationSeconds = 1.0;
+  static const _curve = Curves.easeInOut;
+
+  NemoOrbState _state;
+  Color _fromColor;
+  Color _toColor;
+  double _elapsedSeconds;
+
+  /// Call whenever the owner's target [NemoOrbState] may have changed — a
+  /// no-op if it hasn't. Restarting mid-fade (a state change arriving
+  /// before the previous fade finished) begins the new fade from whatever
+  /// color is *currently* on screen (via [color]), not from the old fade's
+  /// target, so back-to-back state changes never jump backward first.
+  void updateState(NemoOrbState state) {
+    if (state == _state) return;
+    _fromColor = color;
+    _toColor = orbStateColor(state);
+    _state = state;
+    _elapsedSeconds = 0;
+  }
+
+  /// Advances the fade by `dt` real seconds; a no-op once it's finished.
+  void advance(double dt) {
+    if (_elapsedSeconds >= _durationSeconds) return;
+    _elapsedSeconds = math.min(_durationSeconds, _elapsedSeconds + dt);
+  }
+
+  /// The current interpolated color — settles exactly on [orbStateColor]
+  /// of the most recent [updateState] call once the fade completes.
+  Color get color {
+    final t = (_elapsedSeconds / _durationSeconds).clamp(0.0, 1.0);
+    return Color.lerp(_fromColor, _toColor, _curve.transform(t))!;
+  }
+}
+
 /// The "Nemo" mascot: a particle sphere modeled after a biological cell —
 /// three clearly distinct zones (nucleus / cytoplasm / membrane), rather
 /// than a single population with a brightness gradient. Lives full-size in
@@ -777,6 +846,27 @@ List<_Particle> _generateParticleCloud() {
 class _NemoSphereState extends State<NemoSphere> with SingleTickerProviderStateMixin {
   static final List<_Particle> _particles = _generateParticleCloud();
 
+  // Scratch space for the per-frame (band, depthBin, twinkleGroup) bucketing
+  // in [_NemoSpherePainter.paint] — allocated once here (a long-lived
+  // `State`, unlike the painter, which is a fresh instance every build) and
+  // cleared-and-refilled every frame rather than rebuilt via `List.generate`
+  // each time. Re-running `List.generate(_bandCount * _depthBins *
+  // _twinkleGroupCount, (_) => <Offset>[])` every frame allocated ~430 new
+  // growable lists plus one new `Offset` per particle (~34,500 of them at
+  // the current particle count) on every single tick — real, avoidable GC
+  // churn on the UI thread for a step that doesn't need fresh containers,
+  // only fresh contents. `List.clear()` keeps each bucket's already-grown
+  // backing array, so after the first few warm-up frames appending doesn't
+  // need to reallocate that either. Shared as a `static` (like `_particles`)
+  // rather than per-instance: paint() calls are synchronous on the UI
+  // thread and never interleave, so one scratch buffer is safe even if
+  // multiple `NemoSphere`s existed at once, and avoids paying for this
+  // allocation again per instance.
+  static final List<List<Offset>> _bucketScratch = List.generate(
+    _bandCount * _depthBins * _twinkleGroupCount,
+    (_) => <Offset>[],
+  );
+
   // Full turns per second.
   static const _rotationSpeed = {
     NemoOrbState.idle: 0.06,
@@ -795,6 +885,7 @@ class _NemoSphereState extends State<NemoSphere> with SingleTickerProviderStateM
   };
 
   late final Ticker _ticker;
+  late final OrbColorAnimator _colorAnimator;
   Duration _lastTick = Duration.zero;
   double _rotationAngle = 0;
   double _pulsePhase = 0;
@@ -808,7 +899,14 @@ class _NemoSphereState extends State<NemoSphere> with SingleTickerProviderStateM
   @override
   void initState() {
     super.initState();
+    _colorAnimator = OrbColorAnimator(widget.state);
     _ticker = createTicker(_onTick)..start();
+  }
+
+  @override
+  void didUpdateWidget(covariant NemoSphere oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _colorAnimator.updateState(widget.state);
   }
 
   void _onTick(Duration elapsed) {
@@ -818,6 +916,7 @@ class _NemoSphereState extends State<NemoSphere> with SingleTickerProviderStateM
       _rotationAngle += 2 * math.pi * _rotationSpeed[widget.state]! * dt;
       _pulsePhase += 2 * math.pi * _pulseSpeed[widget.state]! * dt;
       _twinkleTime += dt;
+      _colorAnimator.advance(dt);
     });
   }
 
@@ -827,24 +926,18 @@ class _NemoSphereState extends State<NemoSphere> with SingleTickerProviderStateM
     super.dispose();
   }
 
-  Color get _color => switch (widget.state) {
-        NemoOrbState.idle => _idleColor,
-        NemoOrbState.listening => _listeningColor,
-        NemoOrbState.thinking => _thinkingColor,
-        NemoOrbState.responding => _respondingColor,
-      };
-
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
       size: Size.square(widget.size),
       painter: _NemoSpherePainter(
         particles: _particles,
+        bucketScratch: _bucketScratch,
         rotationAngle: _rotationAngle,
         pulsePhase: _pulsePhase,
         twinkleTime: _twinkleTime,
         state: widget.state,
-        color: _color,
+        color: _colorAnimator.color,
         amplitude: widget.amplitude,
       ),
     );
@@ -860,6 +953,7 @@ const _dotDiameterReferenceSize = 260.0;
 class _NemoSpherePainter extends CustomPainter {
   const _NemoSpherePainter({
     required this.particles,
+    required this.bucketScratch,
     required this.rotationAngle,
     required this.pulsePhase,
     required this.twinkleTime,
@@ -869,6 +963,12 @@ class _NemoSpherePainter extends CustomPainter {
   });
 
   final List<_Particle> particles;
+
+  /// Reused across frames by the owning `_NemoSphereState` — see its own
+  /// doc for why this is cleared-and-refilled here rather than freshly
+  /// allocated every [paint] call.
+  final List<List<Offset>> bucketScratch;
+
   final double rotationAngle;
   final double pulsePhase;
   final double twinkleTime;
@@ -920,8 +1020,16 @@ class _NemoSpherePainter extends CustomPainter {
     // since it depends on the current rotation). Still fully batched via
     // canvas.drawPoints: a few hundred buckets total at most, never one
     // draw call per particle.
-    final buckets =
-        List.generate(_bandCount * _depthBins * _twinkleGroupCount, (_) => <Offset>[]);
+    //
+    // `bucketScratch` is reused, not reallocated: clearing keeps each
+    // bucket's already-grown backing array instead of paying for ~430 new
+    // `List` allocations (plus one `Offset` per particle either way) on
+    // every single frame — see its owner's doc for the measured cost this
+    // avoided.
+    final buckets = bucketScratch;
+    for (final bucket in buckets) {
+      bucket.clear();
+    }
     for (final particle in particles) {
       final x1 = particle.x * cosY + particle.z * sinY;
       final z1 = -particle.x * sinY + particle.z * cosY;
@@ -987,13 +1095,24 @@ class _NemoSpherePainter extends CustomPainter {
           // by softening the edges, so every particle stays an
           // individually distinct dot even in the densest zones
           // (nucleus, membrane).
+          //
+          // `StrokeCap.square` rather than `.round`: for `PointMode.points`
+          // each point still needs *some* cap to render at all (the default
+          // `.butt` draws nothing for a zero-length point), but `.round`
+          // rasterizes every single point as its own anti-aliased circle —
+          // real per-point fragment-shader cost, multiplied across roughly
+          // 34,500 particles and ~400 batched `drawPoints` calls, every
+          // frame. `.square` renders flat squares instead: markedly cheaper
+          // on the raster thread, and at these dot sizes (well under 3px,
+          // scattered across a deliberately irregular noise-based field)
+          // round-vs-square per dot isn't distinguishable by eye.
           canvas.drawPoints(
             PointMode.points,
             offsets,
             Paint()
               ..color = bandColor.withValues(alpha: alpha)
               ..strokeWidth = diameter
-              ..strokeCap = StrokeCap.round,
+              ..strokeCap = StrokeCap.square,
           );
         }
       }
