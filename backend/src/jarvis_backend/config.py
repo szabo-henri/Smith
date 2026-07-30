@@ -50,5 +50,18 @@ class Settings(BaseSettings):
     stt_compute_type: str = "float16"
     stt_language: str = "fr"
 
+    # Phase 4 (voice / TTS). XTTS-v2 (coqui-tts) — "Damien Black" is one of
+    # its ~58 built-in speaker latents (no voice cloning/reference audio
+    # involved): male, and "Damien" is itself a French first name, confirmed
+    # generating correctly in French during manual testing (along with other
+    # male candidates: "Viktor Menelaos", "Andrew Chipper", "Xavier
+    # Hayasaka" — all functionally fine, "Damien Black" picked for the
+    # closest name-to-language fit, not a measured audio-quality difference).
+    # Swap to any other name from `TTS("tts_models/multilingual/multi-dataset/xtts_v2").speakers`
+    # to change the voice.
+    tts_device: str = "cuda"
+    tts_language: str = "fr"
+    tts_speaker: str = "Damien Black"
+
 
 settings = Settings()

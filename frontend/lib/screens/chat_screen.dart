@@ -1,7 +1,9 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 
 import '../core/conversation_sessions.dart';
 import '../core/memory_client.dart';
+import '../core/tts_client.dart';
 import '../core/websocket_client.dart';
 import '../models/chat_message.dart';
 import '../models/model_key.dart';
@@ -10,10 +12,19 @@ import '../widgets/chat_input_bar.dart';
 import '../widgets/consent_card.dart';
 import '../widgets/conversation_sidebar.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/nemo_sphere.dart';
 import '../widgets/ollama_status_indicator.dart';
 import '../widgets/suggestion_card.dart';
 import '../widgets/welcome_view.dart';
 import 'memory_panel.dart';
+import 'voice_mode_screen.dart';
+
+/// The part of a `[PARLER]`-initiated turn `VoiceModeScreen` doesn't own —
+/// waiting for the assistant's text reply, then speaking it aloud. Private
+/// to this file: `VoiceModeScreen` only ever sees the resulting
+/// [NemoOrbState] via [_ChatScreenState._turnStateNotifier], never this
+/// enum itself.
+enum _VoiceReplyPhase { waitingReply, speaking }
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -29,6 +40,8 @@ class _ChatScreenState extends State<ChatScreen> {
   // whatever's on screen — see that method's doc.
   late WebSocketClient _wsClient;
   final _memoryClient = MemoryClient();
+  final _ttsClient = TtsClient();
+  final _audioPlayer = AudioPlayer();
   final _messages = <ChatMessage>[];
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
@@ -37,6 +50,24 @@ class _ChatScreenState extends State<ChatScreen> {
   SuggestionEvent? _pendingSuggestion;
   ConsentRequestEvent? _pendingConsent;
   bool _isStreaming = false;
+
+  /// Non-null exactly while a `[PARLER]`-initiated turn is past its own
+  /// recording/transcription phase (owned by `VoiceModeScreen`) — waiting
+  /// for the assistant's text reply, then speaking it aloud. Set by
+  /// [_handleConversationTranscript], advanced to `speaking` and cleared
+  /// again by [_speakLastReply], which runs once [DoneEvent] fires for
+  /// that turn (see [_handleEvent]).
+  _VoiceReplyPhase? _voiceReplyPhase;
+
+  /// `VoiceModeScreen`'s live view of "what's happening with the current
+  /// turn" — idle/thinking/responding, *never* listening (this screen has
+  /// no idea whether `VoiceModeScreen` is currently recording; that's
+  /// purely local to it). Updated by [_syncTurnState] at every point where
+  /// `_isStreaming`/[_voiceReplyPhase]/the last message could have changed
+  /// what it should show. A `ValueNotifier` rather than a plain field read
+  /// in `build()`, because `VoiceModeScreen` is a separate pushed route —
+  /// it can't just "rebuild along with" this screen's own `setState`.
+  final _turnStateNotifier = ValueNotifier<NemoOrbState>(NemoOrbState.idle);
 
   /// Model actually generating the in-flight reply. Distinct from
   /// [_selectedModel] because a suggestion can switch mid-request without
@@ -73,6 +104,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _wsClient.dispose();
     _inputController.dispose();
     _scrollController.dispose();
+    _audioPlayer.dispose();
+    _turnStateNotifier.dispose();
     super.dispose();
   }
 
@@ -118,13 +151,66 @@ class _ChatScreenState extends State<ChatScreen> {
           }
           _generationStartedAt = null;
         });
+        if (_voiceReplyPhase == _VoiceReplyPhase.waitingReply) {
+          _speakLastReply();
+        }
+        _syncTurnState();
     }
   }
 
   void _sendMessage() {
     final text = _inputController.text.trim();
     if (text.isEmpty || _isStreaming) return;
+    _inputController.clear();
+    _submitUserMessage(text);
+  }
 
+  /// Recomputes [_turnStateNotifier] from state that already exists for
+  /// other reasons (`_isStreaming`, [_voiceReplyPhase], whether the last
+  /// message is the assistant's) — called after every mutation that could
+  /// change it, rather than made a `build()`-time getter, since
+  /// `VoiceModeScreen` needs to react to it from an entirely separate
+  /// pushed route, not just from this widget's own rebuilds.
+  void _syncTurnState() {
+    if (_voiceReplyPhase == _VoiceReplyPhase.speaking) {
+      _turnStateNotifier.value = NemoOrbState.responding;
+      return;
+    }
+    if (_isStreaming) {
+      final last = _messages.isEmpty ? null : _messages.last;
+      final hasStartedResponding = last != null && last.role == ChatRole.assistant;
+      _turnStateNotifier.value =
+          hasStartedResponding ? NemoOrbState.responding : NemoOrbState.thinking;
+      return;
+    }
+    _turnStateNotifier.value = NemoOrbState.idle;
+  }
+
+  /// Pushes the full-screen voice-mode experience (see
+  /// screens/voice_mode_screen.dart) — `[PARLER]`'s only job now.
+  void _openVoiceMode() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (context) => VoiceModeScreen(
+          turnState: _turnStateNotifier,
+          onTranscript: _handleConversationTranscript,
+        ),
+      ),
+    );
+  }
+
+  // VoiceModeScreen's callback: unlike [VoiceButton]'s transcript (which
+  // only fills the text field for manual review/send), this sends
+  // immediately, no confirmation — that's the whole point of full voice
+  // conversation mode. [_voiceReplyPhase] is what tells [DoneEvent] to speak
+  // the reply once it lands.
+  void _handleConversationTranscript(String text) {
+    if (text.isEmpty || _isStreaming) return;
+    _submitUserMessage(text, voiceReply: true);
+  }
+
+  void _submitUserMessage(String text, {bool voiceReply = false}) {
     setState(() {
       _messages.add(ChatMessage(role: ChatRole.user, content: text));
       _pendingSuggestion = null;
@@ -132,10 +218,47 @@ class _ChatScreenState extends State<ChatScreen> {
       _isStreaming = true;
       _activeGenerationModel = _selectedModel;
       _viewingHistory = false;
+      if (voiceReply) _voiceReplyPhase = _VoiceReplyPhase.waitingReply;
     });
     _wsClient.sendMessage(text, _selectedModel);
-    _inputController.clear();
     _scrollToBottom();
+    _syncTurnState();
+  }
+
+  // Synthesizes and plays the just-completed assistant reply aloud, then
+  // returns the voice-mode screen to idle (ready for another tap-to-talk —
+  // this does not close it; see VoiceModeScreen's doc). Runs after
+  // [DoneEvent] — never mid-stream — so the full reply text is available
+  // in one shot rather than needing per-token re-synthesis.
+  Future<void> _speakLastReply() async {
+    final last = _messages.isEmpty ? null : _messages.last;
+    final text =
+        last != null && last.role == ChatRole.assistant ? last.content.trim() : '';
+
+    if (text.isEmpty) {
+      setState(() => _voiceReplyPhase = null);
+      _syncTurnState();
+      return;
+    }
+
+    setState(() => _voiceReplyPhase = _VoiceReplyPhase.speaking);
+    _syncTurnState();
+    try {
+      final wav = await _ttsClient.synthesize(text);
+      await _audioPlayer.play(BytesSource(wav));
+      await _audioPlayer.onPlayerComplete.first;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lecture vocale impossible : $error')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _voiceReplyPhase = null);
+        _syncTurnState();
+      }
+    }
   }
 
   // Accepting updates the default for future messages too — the switch
@@ -173,6 +296,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// blank.
   void _startNewConversation() {
     _wsClient.dispose();
+    _audioPlayer.stop();
     setState(() {
       _messages.clear();
       _pendingSuggestion = null;
@@ -180,7 +304,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _isStreaming = false;
       _activeGenerationModel = null;
       _viewingHistory = false;
+      _voiceReplyPhase = null;
     });
+    _syncTurnState();
     _connect();
     if (Navigator.of(context).canPop()) Navigator.of(context).pop();
   }
@@ -197,6 +323,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
 
     _wsClient.dispose();
+    _audioPlayer.stop();
     setState(() {
       _messages
         ..clear()
@@ -206,7 +333,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _isStreaming = false;
       _activeGenerationModel = null;
       _viewingHistory = true;
+      _voiceReplyPhase = null;
     });
+    _syncTurnState();
     _connect();
     if (Navigator.of(context).canPop()) Navigator.of(context).pop();
     _scrollToBottom();
@@ -343,6 +472,7 @@ class _ChatScreenState extends State<ChatScreen> {
       onModelChanged: (model) => setState(() => _selectedModel = model),
       onSend: _sendMessage,
       onTranscript: _handleTranscript,
+      onOpenVoiceMode: _openVoiceMode,
       isStreaming: _isStreaming,
     );
   }

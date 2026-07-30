@@ -46,10 +46,10 @@ class AppTheme {
   static const Color alert = Color(0xFFC4534A);
   static const Color onAlert = Color(0xFFFCEBE9);
 
-  /// A muted green used only for the Ollama "connected" status dot — the
-  /// one place a second hue earns its keep, since a status light needs to
-  /// be readable at a glance independent of the accent's "primary action"
-  /// meaning. Never used decoratively elsewhere.
+  /// A muted green, used where a status genuinely needs to read
+  /// independently of the accent's "primary action" meaning: the Ollama
+  /// "connected" dot, and the header mascot's "responding" state (see
+  /// widgets/nemo_orb.dart) — never used decoratively beyond real status.
   static const Color statusOk = Color(0xFF7FB88F);
 
   static const String monoFontFamily = 'JetBrains Mono';

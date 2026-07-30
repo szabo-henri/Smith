@@ -1,4 +1,8 @@
+import ctypes
+import glob
+import importlib.resources
 import logging
+import sys
 import threading
 
 import numpy as np
@@ -14,6 +18,58 @@ SAMPLE_RATE = 16000
 
 _model_lock = threading.Lock()
 _model: WhisperModel | None = None
+_cuda_libs_preloaded = False
+
+# ctranslate2 (faster-whisper's backend) dlopens libcublas.so.12 /
+# libcudnn*.so.9 by bare name when device="cuda" — it doesn't embed an RPATH
+# to them. The nvidia-cublas-cu12 / nvidia-cudnn-cu12 wheels (pulled in
+# transitively by ctranslate2) do ship those .so files, but inside this
+# venv's site-packages, which is nowhere the system dynamic linker looks by
+# default, so that dlopen fails with "Library libcublas.so.12 is not found".
+_CUDA_LIB_PACKAGES = ("nvidia.cublas", "nvidia.cudnn")
+
+
+def _preload_cuda_libs() -> None:
+    """Works around the dlopen failure above without requiring
+    LD_LIBRARY_PATH to be set in the launching shell.
+
+    Setting os.environ["LD_LIBRARY_PATH"] from inside this process does NOT
+    work — confirmed empirically — because glibc's dynamic linker parses
+    that variable once at process startup, not on every dlopen() call, so a
+    mid-process assignment is silently ignored by later dlopen calls.
+
+    Preloading each .so by its *absolute* path with RTLD_GLOBAL instead
+    works: once a library is resident in the process, ctranslate2's later
+    bare-name dlopen("libcublas.so.12") for that same file resolves
+    immediately against the already-loaded object, without consulting any
+    search path at all. Each of these libraries also carries a `$ORIGIN`
+    RPATH pointing at its own directory (confirmed via readelf -d), so
+    loading them in any order is fine — sibling dependencies (e.g. cublas on
+    cublasLt) resolve relative to wherever the file we loaded actually sits,
+    not via a global search.
+
+    Locating the lib directories through `importlib.resources` (rather than
+    hardcoding a `.venv/lib/pythonX.Y/...` path) keeps this working if the
+    Python version or venv location ever changes.
+    """
+    global _cuda_libs_preloaded
+    if _cuda_libs_preloaded or settings.stt_device != "cuda" or sys.platform != "linux":
+        return
+
+    for package in _CUDA_LIB_PACKAGES:
+        try:
+            lib_dir = importlib.resources.files(package) / "lib"
+        except ModuleNotFoundError:
+            logger.warning("CUDA library package %s is not installed", package)
+            continue
+
+        for lib_path in sorted(glob.glob(str(lib_dir / "*.so*"))):
+            try:
+                ctypes.CDLL(lib_path, mode=ctypes.RTLD_GLOBAL)
+            except OSError as exc:
+                logger.warning("failed to preload CUDA library %s: %s", lib_path, exc)
+
+    _cuda_libs_preloaded = True
 
 
 def _get_model() -> WhisperModel:
@@ -26,6 +82,7 @@ def _get_model() -> WhisperModel:
     if _model is None:
         with _model_lock:
             if _model is None:
+                _preload_cuda_libs()
                 logger.info(
                     "loading faster-whisper model %s (device=%s, compute_type=%s)",
                     settings.stt_model_size,

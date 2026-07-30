@@ -24,8 +24,8 @@ Un assistant qui :
 | Backend/Orchestrateur | Python (FastAPI + WebSocket) | Écosystème IA/LLM natif, gère Ollama/Whisper/TTS/RAG facilement |
 | LLM local | Ollama : `qwen2.5-coder:14b` ("Rapide", par défaut) + `qwen3-coder:30b` ("Approfondi", MoE ~3.3B actifs) | Routing manuel entre les deux via l'UI (boutons Rapide/Approfondi + suggestion contextuelle) — jamais de switch automatique |
 | LLM cloud (optionnel, fallback) | API Claude, activable manuellement | Pour tâches complexes hors capacité du modèle local — jamais par défaut |
-| STT (voix → texte) | Whisper (local) | Tourne bien sur RTX 5080, gratuit, précis |
-| TTS (texte → voix) | Piper (rapide/léger) ou XTTS (plus naturel) | À trancher selon latence acceptable |
+| STT (voix → texte) | Whisper (local, via `faster-whisper`) | Tourne bien sur RTX 5080, gratuit, précis |
+| TTS (texte → voix) | XTTS-v2 (local, via `coqui-tts`) | Tranché en faveur de XTTS (plus naturel) ; voix par défaut parmi ses ~58 voix intégrées, pas de clonage |
 | Mémoire longue terme | ChromaDB (vector) + SQLite (structuré) | RAG pour rappel contextuel + stockage faits/préférences |
 | Communication Frontend↔Backend | WebSocket local (localhost) | Stream texte + audio en temps réel |
 
@@ -80,9 +80,11 @@ Orchestrateur Python (FastAPI)
 - Panneau mémoire + toile de connaissances plein écran (style Obsidian) dans l'UI Flutter, layout force-directed, entités structurelles (dossier/fichier) visuellement démotées.
 - **Reste à faire** : le RAG pour rappel de contexte entre sessions n'est pas encore branché sur le chat — la récupération sémantique existe (lecture seule) mais n'est pas encore appelée depuis le flux de conversation ; extraction encore manuelle (pas d'automatisation planifiée pour l'instant).
 
-**Phase 4 — Voix 🔄 STT intégré, TTS pas encore abordé**
-- Whisper (STT) intégré via `faster-whisper` (GPU, RTX 5080 laptop) : endpoint dédié `/ws/voice`, bouton `[VOICE]` fonctionnel dans l'UI Flutter (capture micro en streaming, transcription en fin d'énoncé).
-- **Reste à faire** : Piper/XTTS (TTS) pas encore intégré.
+**Phase 4 — Voix ✅ Terminée (mode un tour, pas de boucle continue)**
+- Whisper (STT) intégré via `faster-whisper` (GPU, RTX 5080 laptop) : endpoint dédié `/ws/voice`, bouton `[VOICE]` fonctionnel dans l'UI Flutter (capture micro en streaming, transcription en fin d'énoncé) — dictée simple, texte injecté dans le champ de saisie, envoi manuel.
+- XTTS-v2 (TTS) intégré via `coqui-tts` (GPU) : endpoint dédié `/ws/tts`, voix par défaut parmi les ~58 voix intégrées du modèle (pas de clonage).
+- Nouveau bouton `[PARLER]`, distinct de `[VOICE]` : conversation vocale complète — écoute → transcription → envoi automatique (sans confirmation) via le circuit normal de `/ws/chat` → réponse texte + lecture audio de la réponse → retour au repos. Volontairement un mode "un tour" et non une boucle d'écoute continue (qui demanderait annulation d'écho + détection de fin de parole, pas construit pour cette passe).
+- Écueil de dépendances rencontré et corrigé : le wheel `torch` par défaut de PyPI embarque désormais CUDA 13, ce qui entre en collision sur disque avec les paquets `nvidia-cublas-cu12`/`nvidia-cudnn-cu12` déjà utilisés par `faster-whisper`/ctranslate2 (mêmes chemins d'installation, versions mélangées). Fixé en épinglant `torch`/`torchaudio` sur un build `cu128` (index PyTorch dédié) — voir CLAUDE.md pour le détail.
 
 **Phase 5 — Actions étendues**
 - Déplacement/rangement de fichiers (avec confirmation).
@@ -103,6 +105,6 @@ Tranchées depuis la Phase 0 :
 - Nom définitif : **JARVIS**.
 - Dossiers whitelistés par défaut : `~/Documents/Smith` (le repo lui-même) — à étendre plus tard si besoin.
 - Format des logs d'audit : **SQLite dédié** (`jarvis_audit.db`).
+- Piper vs XTTS pour le TTS : **XTTS-v2** (plus naturel, latence acceptable sur RTX 5080 — synthèse ~0.7s pour ~3s d'audio).
 
-Encore ouvertes (Phase 4, TTS pas encore abordé) :
-- Piper vs XTTS pour le TTS (latence vs naturel).
+Plus de question ouverte pour la Phase 4 — mode un tour jugé suffisant pour l'instant ; une boucle de conversation continue resterait à évaluer si le besoin se présente.

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/model_key.dart';
 import '../theme/app_theme.dart';
+import 'conversation_button.dart';
 import 'model_selector.dart';
 import 'voice_button.dart';
 
@@ -19,6 +20,7 @@ class ChatInputBar extends StatelessWidget {
     required this.onModelChanged,
     required this.onSend,
     required this.onTranscript,
+    required this.onOpenVoiceMode,
     required this.isStreaming,
   });
 
@@ -27,6 +29,11 @@ class ChatInputBar extends StatelessWidget {
   final ValueChanged<ModelKey> onModelChanged;
   final VoidCallback onSend;
   final ValueChanged<String> onTranscript;
+
+  /// Opens the full-screen voice-mode experience (see
+  /// screens/voice_mode_screen.dart) — [ConversationButton] is just the
+  /// launcher now, it doesn't record anything itself.
+  final VoidCallback onOpenVoiceMode;
   final bool isStreaming;
 
   @override
@@ -70,12 +77,31 @@ class ChatInputBar extends StatelessWidget {
                   selected: selectedModel,
                   onChanged: onModelChanged,
                   isStreaming: isStreaming),
-              const Spacer(),
-              const _KeyboardHint(),
-              const SizedBox(width: 10),
-              VoiceButton(enabled: !isStreaming, onTranscript: onTranscript),
-              const SizedBox(width: 6),
-              _SendButton(enabled: !isStreaming, onTap: onSend),
+              // Expanded + a right-aligned Wrap (rather than Spacer + a fixed
+              // Row of badges) so that a narrow window wraps the trailing
+              // badges onto a second line instead of overflowing — with four
+              // action badges plus the model selector, plain Row math no
+              // longer reliably fits on one line at every window width.
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    const _KeyboardHint(),
+                    VoiceButton(
+                      enabled: !isStreaming,
+                      onTranscript: onTranscript,
+                    ),
+                    ConversationButton(
+                      enabled: !isStreaming,
+                      onOpen: onOpenVoiceMode,
+                    ),
+                    _SendButton(enabled: !isStreaming, onTap: onSend),
+                  ],
+                ),
+              ),
             ],
           ),
         ],

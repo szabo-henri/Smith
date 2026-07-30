@@ -9,6 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  audioplayers: ^6.4.0
   flutter_highlight: ^0.7.0
   flutter_markdown_plus: ^1.0.12
   graphview: ^1.5.1

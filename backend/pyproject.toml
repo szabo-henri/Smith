@@ -11,9 +11,24 @@ dependencies = [
     "pydantic-settings>=2.5",
     "chromadb>=1.5.9",
     "faster-whisper>=1.2.1",
-    "numpy>=2.5.1",
-    "nvidia-cublas-cu12>=12.9.2.10",
-    "nvidia-cudnn-cu12>=9.24.0.43",
+    "numpy>=1.26,<2.5",
+    # No explicit version floor: torch (below) already pulls in a specific,
+    # mutually-compatible nvidia-cublas-cu12/nvidia-cudnn-cu12 pair via its
+    # own cu128 build — ctranslate2 itself doesn't declare a pip dependency
+    # on either (confirmed via its metadata), it just needs *some* recent
+    # build of these .so files present, which audio/stt.py's
+    # _preload_cuda_libs locates regardless of exact version. An explicit
+    # floor here previously conflicted with every available torch+cu128
+    # build's exact pin (see the [tool.uv.sources] comment below).
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12",
+    "coqui-tts[cuda,codec]>=0.27.5",
+    "torch==2.9.1",
+    "torchaudio==2.9.1",
+    # coqui-tts 0.27.5's internal xtts/tortoise code imports
+    # transformers.pytorch_utils.isin_mps_friendly, removed in transformers 5.x
+    # — pin below that until coqui-tts itself updates.
+    "transformers>=4.57,<5",
 ]
 
 [dependency-groups]
@@ -21,6 +36,27 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
 ]
+
+# Plain PyPI's default `torch` wheel now bundles CUDA 13 (nvidia-cudnn-cu13,
+# nvidia-cublas without a cu12 suffix) — installing that *alongside*
+# ctranslate2/faster-whisper's own nvidia-cublas-cu12/nvidia-cudnn-cu12 is
+# broken in practice: both package families ship files into the same
+# `nvidia/cudnn/lib/` and `nvidia/cublas/lib/` namespace paths, and whichever
+# gets installed second silently overwrites files from the other, producing
+# a hybrid install with mismatched sub-library versions (confirmed: caused
+# `CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH` at XTTS inference time). Pinning
+# torch/torchaudio to a CUDA 12.8 build from PyTorch's own index keeps
+# everything on the same cu12 line as ctranslate2, avoiding the collision.
+# cu128 (not an older cu12x) is required for RTX 50-series (Blackwell,
+# compute capability 12.0) GPU support.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+torchaudio = [{ index = "pytorch-cu128" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]

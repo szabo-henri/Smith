@@ -27,6 +27,16 @@ class VoiceRecorder {
   WebSocketChannel? _channel;
   StreamSubscription<Uint8List>? _micSubscription;
 
+  /// Normalized (0..1) microphone level, sampled while recording — feeds
+  /// the header mascot's listening animation (see widgets/nemo_orb.dart).
+  /// `record` polls the input device's dBFS level independently of the PCM
+  /// stream itself, so this works alongside [start]'s `startStream` capture
+  /// without any extra plumbing. Only meaningful between [start] and
+  /// [stop]/[cancel] — nothing is listening to it once recording ends.
+  Stream<double> get amplitudeStream => _recorder
+      .onAmplitudeChanged(const Duration(milliseconds: 100))
+      .map((amplitude) => _normalizeDb(amplitude.current));
+
   /// Starts streaming mic audio to the backend. Throws if the microphone
   /// can't be opened (no device, permission denied, etc.) — the caller is
   /// expected to surface that rather than silently doing nothing.
@@ -128,4 +138,15 @@ class VoiceRecorder {
     await _micSubscription?.cancel();
     await _close();
   }
+}
+
+// Mic input is reported in dBFS (negative, 0 = loudest possible). -45dB is a
+// typical quiet-room/silence floor and -5dB a comfortably loud speaking
+// level on most laptop mics — not a calibrated measurement, just a range
+// picked to make normal speech visibly move the orb without needing to
+// shout at the microphone.
+double _normalizeDb(double db) {
+  const minDb = -45.0;
+  const maxDb = -5.0;
+  return ((db - minDb) / (maxDb - minDb)).clamp(0.0, 1.0);
 }
