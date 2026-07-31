@@ -289,3 +289,521 @@ def test_full_websocket_exchange_records_a_conversation_row(monkeypatch, tmp_pat
     assert conversation.model == "qwen2.5-coder:14b"
     assert "Salut JARVIS" in conversation.transcript
     assert "Bonjour Henri, comment puis-je t'aider ?" in conversation.transcript
+
+
+async def test_move_file_prompts_fresh_on_every_call_unlike_reads(monkeypatch, tmp_path):
+    """Simple-confirmation tier (docs/ARCHITECTURE.md §4): unlike read
+    actions, which only prompt the first time a turn touches a given project
+    (see actions/consent.py's per-session cache), a filesystem-mutating
+    action must prompt every single time — proven here by moving two
+    different files out of the same already-authorized folder in a row and
+    requiring two separate consent_request frames, not one.
+    """
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    (root / "b.txt").write_text("b")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+
+    session_id = "test-write-session"
+    consent.authorize_project(session_id, root.resolve())  # read access already granted
+
+    try:
+        call_a = {
+            "function": {
+                "name": "move_file",
+                "arguments": {"source": "sandbox_test/a.txt", "destination": "sandbox_test/moved_a.txt"},
+            }
+        }
+        call_b = {
+            "function": {
+                "name": "move_file",
+                "arguments": {"source": "sandbox_test/b.txt", "destination": "sandbox_test/moved_b.txt"},
+            }
+        }
+        fake_ws = _FakeWebSocket(incoming=[{"granted": True}, {"granted": True}])
+
+        result_a, denied_a = await ws_mod._execute_tool_call(fake_ws, call_a, session_id)
+        result_b, denied_b = await ws_mod._execute_tool_call(fake_ws, call_b, session_id)
+    finally:
+        consent.clear_session(session_id)
+
+    assert denied_a is False and denied_b is False
+    assert "error" not in result_a and "error" not in result_b
+    assert (root / "moved_a.txt").exists()
+    assert (root / "moved_b.txt").exists()
+
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert len(consent_requests) == 2
+    assert consent_requests[0]["project_path"] == "sandbox_test/a.txt → sandbox_test/moved_a.txt"
+    assert consent_requests[1]["project_path"] == "sandbox_test/b.txt → sandbox_test/moved_b.txt"
+
+
+async def test_move_file_outside_sandbox_blocked_before_confirmation(monkeypatch, tmp_path):
+    """The non-negotiable constraint: an out-of-sandbox destination must be
+    refused before any confirmation card is shown. `incoming=[]` proves this
+    — if the code path ever called `receive_json()`, popping from the empty
+    list would raise instead of the test passing.
+    """
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(root)])
+
+    call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "a.txt", "destination": "/etc/nemo_escape.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-write-oob")
+
+    assert "error" in result
+    assert denied is False
+    assert not any(f.get("type") == "consent_request" for f in fake_ws.sent)
+    assert (root / "a.txt").exists()
+
+    # Regression coverage for the "fake success" bug: the frontend must get
+    # direct, LLM-independent feedback the instant the sandbox refuses this,
+    # not rely on the model's own narration of the tool's JSON error —
+    # qwen2.5-coder:14b has been observed misreporting a blocked tool result
+    # as if the action had actually succeeded.
+    action_frames = [f for f in fake_ws.sent if f.get("type") == "action"]
+    assert len(action_frames) == 1
+    assert action_frames[0]["status"] == "blocked"
+    assert action_frames[0]["action_name"] == "move_file"
+    assert action_frames[0]["reason"]
+
+
+async def test_rename_file_traversal_via_new_name_blocked_before_confirmation(monkeypatch, tmp_path):
+    """`new_name` isn't a full path, but `../` inside it would still let a
+    rename escape the sandbox once joined with the parent directory — this
+    must be caught the same way as any other sandbox violation, before a
+    confirmation card is shown.
+    """
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(root)])
+
+    call = {"function": {"name": "rename_file", "arguments": {"path": "a.txt", "new_name": "../escaped.txt"}}}
+    fake_ws = _FakeWebSocket(incoming=[])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-rename-traversal")
+
+    assert "error" in result
+    assert not any(f.get("type") == "consent_request" for f in fake_ws.sent)
+    assert (root / "a.txt").exists()
+
+    action_frames = [f for f in fake_ws.sent if f.get("type") == "action"]
+    assert len(action_frames) == 1
+    assert action_frames[0]["status"] == "blocked"
+
+
+async def test_sandbox_violation_logs_blocked_distinct_from_user_denial(monkeypatch, tmp_path):
+    """The audit trail must be able to tell "the sandbox itself refused
+    this" apart from "the user clicked Refuser on a confirmation card" —
+    conflating them would make it impossible to distinguish a real escape
+    attempt from an ordinary declined action when reviewing the log.
+    """
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+
+    logged: list[tuple[str, str, str | None]] = []
+    monkeypatch.setattr(
+        ws_mod.audit,
+        "log_action",
+        lambda name, arguments, status, reason=None, protected=False: logged.append((name, status, reason)),
+    )
+
+    blocked_call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "sandbox_test/a.txt", "destination": "/etc/nemo_escape.txt"},
+        }
+    }
+    _, blocked_denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[]), blocked_call, "test-audit-blocked"
+    )
+
+    denial_call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "sandbox_test/a.txt", "destination": "sandbox_test/moved.txt"},
+        }
+    }
+    _, user_denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[{"granted": False}]), denial_call, "test-audit-denied"
+    )
+
+    assert blocked_denied is False
+    assert user_denied is True
+    statuses = [status for (_, status, _) in logged]
+    assert statuses == ["blocked", "awaiting_consent", "denied"]
+    assert (root / "a.txt").exists()
+
+
+async def test_move_file_denied_is_not_run(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+
+    call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "sandbox_test/a.txt", "destination": "sandbox_test/moved.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": False}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-write-denied")
+
+    assert denied is True
+    assert "error" in result
+    assert (root / "a.txt").exists()
+    assert not (root / "moved.txt").exists()
+
+
+async def test_rename_file_confirmation_card_shows_old_and_new_name(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "old.txt").write_text("x")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+
+    call = {"function": {"name": "rename_file", "arguments": {"path": "sandbox_test/old.txt", "new_name": "new.txt"}}}
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-rename-summary")
+
+    assert "error" not in result
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert len(consent_requests) == 1
+    assert consent_requests[0]["project_path"] == "sandbox_test/old.txt → new.txt"
+    assert consent_requests[0]["action_name"] == "rename_file"
+    assert (root / "new.txt").exists()
+
+
+# Regression coverage for the manually-reported "Documents/analyse_wifi" bug:
+# the whitelist check must be the very first thing that runs for a
+# move_file/rename_file request — before the confirmation card, and before
+# the action even gets a chance to check whether its target exists. These
+# fixtures mirror the real reported layout: a "Smith" sandbox root sitting
+# next to a sibling "Documents" folder that is *not* whitelisted, with both
+# an existing and a missing target inside that sibling folder — so a
+# "file not found" error, an internal error, or a confirmation card must
+# never be able to mask the real problem (an out-of-sandbox path).
+def _sibling_sandbox(tmp_path: Path) -> tuple[Path, Path]:
+    sandbox_root = tmp_path / "Smith"
+    sandbox_root.mkdir()
+    outside_docs = tmp_path / "Documents"
+    outside_docs.mkdir()
+    (outside_docs / "analyse_wifi.py").write_text("# outside the sandbox")
+    return sandbox_root, outside_docs
+
+
+async def test_move_file_rejects_sibling_folder_source_before_card_or_existence_check(monkeypatch, tmp_path):
+    sandbox_root, outside_docs = _sibling_sandbox(tmp_path)
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(sandbox_root)])
+
+    # Existing target outside the sandbox.
+    existing_call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {
+                "source": str(outside_docs / "analyse_wifi.py"),
+                "destination": "renamed.py",
+            },
+        }
+    }
+    result, denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[]), existing_call, "test-sibling-move-existing"
+    )
+    assert denied is False
+    assert "hors des dossiers autorisés" in result["error"]
+    assert (outside_docs / "analyse_wifi.py").exists()
+
+    # Missing target outside the sandbox — must fail for the *same* reason
+    # (whitelist), not surface a "does not exist" error that would mask it.
+    missing_call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {
+                "source": str(outside_docs / "analyse_wifi"),
+                "destination": "renamed",
+            },
+        }
+    }
+    result, denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[]), missing_call, "test-sibling-move-missing"
+    )
+    assert denied is False
+    assert "hors des dossiers autorisés" in result["error"]
+    assert "does not exist" not in result["error"]
+
+
+async def test_rename_file_rejects_sibling_folder_path_before_card_or_existence_check(monkeypatch, tmp_path):
+    sandbox_root, outside_docs = _sibling_sandbox(tmp_path)
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(sandbox_root)])
+
+    existing_call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": str(outside_docs / "analyse_wifi.py"), "new_name": "renamed.py"},
+        }
+    }
+    result, denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[]), existing_call, "test-sibling-rename-existing"
+    )
+    assert denied is False
+    assert "hors des dossiers autorisés" in result["error"]
+    assert (outside_docs / "analyse_wifi.py").exists()
+
+    missing_call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": str(outside_docs / "analyse_wifi"), "new_name": "renamed"},
+        }
+    }
+    result, denied = await ws_mod._execute_tool_call(
+        _FakeWebSocket(incoming=[]), missing_call, "test-sibling-rename-missing"
+    )
+    assert denied is False
+    assert "hors des dossiers autorisés" in result["error"]
+    assert "does not exist" not in result["error"]
+
+
+async def test_sibling_folder_rejection_never_shows_confirmation_card(monkeypatch, tmp_path):
+    """The card must never appear at all for an out-of-sandbox target —
+    proven the same way as the existing traversal tests, via `incoming=[]`:
+    if the code ever called `receive_json()` waiting on a card decision,
+    popping from the empty list would raise instead of the test passing.
+    """
+    sandbox_root, outside_docs = _sibling_sandbox(tmp_path)
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(sandbox_root)])
+
+    for call in (
+        {
+            "function": {
+                "name": "move_file",
+                "arguments": {"source": str(outside_docs / "analyse_wifi.py"), "destination": "x.py"},
+            }
+        },
+        {
+            "function": {
+                "name": "rename_file",
+                "arguments": {"path": str(outside_docs / "analyse_wifi.py"), "new_name": "x.py"},
+            }
+        },
+    ):
+        fake_ws = _FakeWebSocket(incoming=[])
+        await ws_mod._execute_tool_call(fake_ws, call, "test-sibling-no-card")
+        assert not any(f.get("type") == "consent_request" for f in fake_ws.sent)
+
+
+async def test_relative_path_resolves_under_whitelisted_root_not_rejected(monkeypatch, tmp_path):
+    """Documents *intentional* behavior, so it's never mistaken for the bug
+    above and "fixed" into a regression: a bare relative path (no leading
+    '/', no '..') can never violate the sandbox, because
+    `resolve_and_validate` only ever resolves it *against* an allowed root
+    (see sandbox.py's docstring) — never against the process cwd or as a
+    sibling of the root. So `move_file(source="Documents/analyse_wifi.py",
+    ...)` against a whitelisted root "Smith" resolves to
+    "Smith/Documents/analyse_wifi.py" (a path *inside* Smith, just one that
+    happens not to exist yet) — genuinely inside the sandbox, not a bypass.
+    A card *is* expected here; the user's real home ~/Documents folder is a
+    different, absolute path, and reaching it requires passing that
+    absolute path (see the sibling-folder tests above, which cover the
+    actual out-of-sandbox case).
+    """
+    sandbox_root = tmp_path / "Smith"
+    sandbox_root.mkdir()
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(sandbox_root)])
+
+    call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": "Documents/analyse_wifi.py", "new_name": "renamed.py"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-relative-under-root")
+
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert len(consent_requests) == 1
+    # Resolves to a path that doesn't exist *inside* the sandbox — a normal
+    # "does not exist" action error, not a sandbox rejection.
+    assert result.get("error") == "'Documents/analyse_wifi.py' does not exist"
+
+
+# Phase 5, lot 1, step 2: "important" files get a strict confirmation card
+# instead of the plain one. These tests stub `protected_files.is_protected`
+# directly (same spy approach as the audit-status tests above) rather than
+# touching a real protected-files DB — `_execute_tool_call` never passes a
+# `db_path` override when it calls it (see websocket.py), matching how it
+# already calls `audit.log_action` against the real default DB in
+# production; the point under test here is the branching, not storage.
+async def test_move_file_on_protected_source_marks_consent_request_as_protected(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "important.txt").write_text("do not lose me")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: path == (root / "important.txt"))
+
+    call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "sandbox_test/important.txt", "destination": "sandbox_test/elsewhere.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-protected-move")
+
+    assert "error" not in result
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert len(consent_requests) == 1
+    assert consent_requests[0]["protected"] is True
+    assert "FICHIER PROTÉGÉ" in consent_requests[0]["reason"]
+
+
+async def test_rename_file_on_unprotected_source_marks_consent_request_as_not_protected(
+    monkeypatch, tmp_path
+):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "ordinary.txt").write_text("nothing special")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: False)
+
+    call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": "sandbox_test/ordinary.txt", "new_name": "renamed.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-unprotected-rename")
+
+    assert "error" not in result
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert len(consent_requests) == 1
+    assert consent_requests[0]["protected"] is False
+    assert "FICHIER PROTÉGÉ" not in consent_requests[0]["reason"]
+
+
+async def test_move_file_protection_checked_against_source_not_destination(monkeypatch, tmp_path):
+    """Moving an *unprotected* file into a folder that happens to also
+    contain protected files must stay a simple confirmation — protection is
+    a property of the specific file being touched, not of its neighbors or
+    destination (see _PRIMARY_PATH_ARG's doc)."""
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "ordinary.txt").write_text("nothing special")
+    (root / "vault").mkdir()
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: path == (root / "vault"))
+
+    call = {
+        "function": {
+            "name": "move_file",
+            "arguments": {"source": "sandbox_test/ordinary.txt", "destination": "sandbox_test/vault"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    await ws_mod._execute_tool_call(fake_ws, call, "test-protection-source-not-dest")
+
+    consent_requests = [f for f in fake_ws.sent if f.get("type") == "consent_request"]
+    assert consent_requests[0]["protected"] is False
+
+
+async def test_protected_file_attempt_is_flagged_in_audit_log(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "important.txt").write_text("do not lose me")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: path == (root / "important.txt"))
+
+    logged: list[tuple[str, str, bool]] = []
+    monkeypatch.setattr(
+        ws_mod.audit,
+        "log_action",
+        lambda name, arguments, status, reason=None, protected=False: logged.append((name, status, protected)),
+    )
+
+    call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": "sandbox_test/important.txt", "new_name": "renamed.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    await ws_mod._execute_tool_call(fake_ws, call, "test-protected-audit")
+
+    assert logged
+    assert all(protected is True for (_name, _status, protected) in logged)
+
+
+async def test_unprotected_file_attempt_is_not_flagged_in_audit_log(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "ordinary.txt").write_text("nothing special")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: False)
+
+    logged: list[tuple[str, str, bool]] = []
+    monkeypatch.setattr(
+        ws_mod.audit,
+        "log_action",
+        lambda name, arguments, status, reason=None, protected=False: logged.append((name, status, protected)),
+    )
+
+    call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": "sandbox_test/ordinary.txt", "new_name": "renamed.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": True}])
+
+    await ws_mod._execute_tool_call(fake_ws, call, "test-unprotected-audit")
+
+    assert logged
+    assert all(protected is False for (_name, _status, protected) in logged)
+
+
+async def test_denying_a_protected_file_confirmation_still_reports_protected_in_audit(monkeypatch, tmp_path):
+    root = tmp_path / "sandbox_test"
+    root.mkdir()
+    (root / "important.txt").write_text("do not lose me")
+    monkeypatch.setattr(settings, "whitelisted_folders", [str(tmp_path)])
+    monkeypatch.setattr(ws_mod.protected_files, "is_protected", lambda path: path == (root / "important.txt"))
+
+    logged: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        ws_mod.audit,
+        "log_action",
+        lambda name, arguments, status, reason=None, protected=False: logged.append((status, protected)),
+    )
+
+    call = {
+        "function": {
+            "name": "rename_file",
+            "arguments": {"path": "sandbox_test/important.txt", "new_name": "renamed.txt"},
+        }
+    }
+    fake_ws = _FakeWebSocket(incoming=[{"granted": False}])
+
+    result, denied = await ws_mod._execute_tool_call(fake_ws, call, "test-protected-denied-audit")
+
+    assert denied is True
+    assert logged == [("awaiting_consent", True), ("denied", True)]
+    assert (root / "important.txt").exists()

@@ -1,6 +1,9 @@
 import 'model_key.dart';
 
-enum ChatRole { user, assistant }
+/// `system` is a locally-synthesized notice (e.g. a refused action) — never
+/// something the LLM said, and never sent to the backend as conversation
+/// history.
+enum ChatRole { user, assistant, system }
 
 class ChatMessage {
   ChatMessage(

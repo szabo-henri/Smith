@@ -57,4 +57,20 @@ void main() {
 
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'MessageBubble renders a system notice distinctly, as plain text not Markdown',
+      (tester) async {
+    final message = ChatMessage(
+      role: ChatRole.system,
+      content: "Chemin en dehors des dossiers autorisés, action refusée : '/etc/hostname' is outside every allowed root",
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: MessageBubble(message: message))),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('action refusée'), findsOneWidget);
+  });
 }

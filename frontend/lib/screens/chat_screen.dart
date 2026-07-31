@@ -14,9 +14,11 @@ import '../widgets/conversation_sidebar.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/nemo_sphere.dart';
 import '../widgets/ollama_status_indicator.dart';
+import '../widgets/strict_consent_card.dart';
 import '../widgets/suggestion_card.dart';
 import '../widgets/welcome_view.dart';
 import 'memory_panel.dart';
+import 'protected_files_screen.dart';
 import 'voice_mode_screen.dart';
 
 /// The part of a `[PARLER]`-initiated turn `VoiceModeScreen` doesn't own —
@@ -138,6 +140,23 @@ class _ChatScreenState extends State<ChatScreen> {
         // The server is paused mid-turn awaiting this decision — input stays
         // disabled (still _isStreaming) exactly as it would mid-generation.
         setState(() => _pendingConsent = event);
+      case ActionResultEvent(:final status, :final reason):
+        // Only a refusal/failure needs its own notice — a bare "success"
+        // frame would just be noise next to the assistant's own reply, and
+        // arrives too early relative to it to read as confirmation anyway.
+        if (status == 'blocked' || status == 'error') {
+          setState(() {
+            _messages.add(
+              ChatMessage(
+                role: ChatRole.system,
+                content: (reason == null || reason.isEmpty)
+                    ? 'Action refusée.'
+                    : reason,
+              ),
+            );
+          });
+          _scrollToBottom();
+        }
       case DoneEvent():
         setState(() {
           _isStreaming = false;
@@ -365,6 +384,13 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [
           const OllamaStatusIndicator(),
           const SizedBox(width: 16),
+          IconButton(
+            icon: const Icon(Icons.shield_outlined),
+            tooltip: 'Fichiers protégés',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => ProtectedFilesScreen()),
+            ),
+          ),
           // Builder gives a context below this Scaffold, needed for
           // Scaffold.of(context) to find it and open the endDrawer.
           Builder(
@@ -426,12 +452,19 @@ class _ChatScreenState extends State<ChatScreen> {
             onDismiss: _dismissSuggestion,
           ),
         if (_pendingConsent case final consent?)
-          ConsentCard(
-            projectPath: consent.projectPath,
-            actionName: consent.actionName,
-            reason: consent.reason,
-            onDecision: _decideConsent,
-          ),
+          consent.protected
+              ? StrictConsentCard(
+                  projectPath: consent.projectPath,
+                  actionName: consent.actionName,
+                  reason: consent.reason,
+                  onDecision: _decideConsent,
+                )
+              : ConsentCard(
+                  projectPath: consent.projectPath,
+                  actionName: consent.actionName,
+                  reason: consent.reason,
+                  onDecision: _decideConsent,
+                ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
           child: _buildInputBar(),

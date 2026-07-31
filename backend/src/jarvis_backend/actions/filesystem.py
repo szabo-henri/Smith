@@ -1,4 +1,5 @@
 import fnmatch
+import shutil
 from datetime import datetime, timezone
 
 from jarvis_backend.actions.sandbox import SandboxViolationError, resolve_and_validate
@@ -145,3 +146,91 @@ def search_files(query: str, path: str = ".") -> dict:
         "matches": matches,
         "truncated": len(matches) >= MAX_SEARCH_RESULTS,
     }
+
+
+def validate_filename(name: str) -> str | None:
+    """Returns an error message if `name` isn't a safe bare filename (no path
+    separators, not "." or ".."), else None. Shared with the websocket layer
+    (see api/websocket.py's pre-consent path checks) so a traversal attempt
+    via `new_name` is rejected identically whether it's caught before a
+    confirmation card is even shown or here, inside the action itself.
+    """
+    if not name or "/" in name or name in {".", ".."}:
+        return f"'{name}' n'est pas un nom de fichier valide"
+    return None
+
+
+def move_file(source: str, destination: str) -> dict:
+    """Move (or move-and-rename) a file or directory. If `destination` is an
+    existing directory, `source` is moved into it keeping its name;
+    otherwise `destination` is used as the exact new path. Refuses to
+    overwrite anything already at the final destination.
+    """
+    try:
+        source_path = resolve_and_validate(source, _allowed_roots())
+    except SandboxViolationError as exc:
+        return {"error": str(exc)}
+    try:
+        destination_path = resolve_and_validate(destination, _allowed_roots())
+    except SandboxViolationError as exc:
+        return {"error": str(exc)}
+
+    print(
+        f"[path-debug] move_file: source raw='{source}' -> '{source_path}' "
+        f"(exists={source_path.exists()}); destination raw='{destination}' -> '{destination_path}'",
+        flush=True,
+    )
+
+    if not source_path.exists():
+        return {"error": f"'{source}' does not exist"}
+
+    final_path = destination_path / source_path.name if destination_path.is_dir() else destination_path
+
+    if final_path.exists():
+        return {"error": f"'{final_path.name}' already exists at the destination, refusing to overwrite"}
+
+    try:
+        shutil.move(str(source_path), str(final_path))
+    except OSError as exc:
+        return {"error": f"failed to move '{source}' to '{destination}': {exc}"}
+
+    return {"source": str(source_path), "destination": str(final_path)}
+
+
+def rename_file(path: str, new_name: str) -> dict:
+    """Rename a file or directory in place, keeping it in the same
+    directory. `new_name` must be a plain filename — no path separators.
+    Refuses to overwrite anything already at the new name.
+    """
+    try:
+        target = resolve_and_validate(path, _allowed_roots())
+    except SandboxViolationError as exc:
+        return {"error": str(exc)}
+
+    print(
+        f"[path-debug] rename_file: path raw='{path}' -> '{target}' (exists={target.exists()}); "
+        f"new_name='{new_name}'",
+        flush=True,
+    )
+
+    if not target.exists():
+        return {"error": f"'{path}' does not exist"}
+
+    name_error = validate_filename(new_name)
+    if name_error is not None:
+        return {"error": name_error}
+
+    try:
+        new_path = resolve_and_validate(str(target.parent / new_name), _allowed_roots())
+    except SandboxViolationError as exc:
+        return {"error": str(exc)}
+
+    if new_path.exists():
+        return {"error": f"'{new_name}' already exists, refusing to overwrite"}
+
+    try:
+        target.rename(new_path)
+    except OSError as exc:
+        return {"error": f"failed to rename '{path}' to '{new_name}': {exc}"}
+
+    return {"source": str(target), "destination": str(new_path)}

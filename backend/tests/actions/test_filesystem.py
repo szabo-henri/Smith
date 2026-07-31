@@ -1,6 +1,13 @@
 import pytest
 
-from jarvis_backend.actions.filesystem import list_directory, read_file, search_files
+from jarvis_backend.actions.filesystem import (
+    list_directory,
+    move_file,
+    read_file,
+    rename_file,
+    search_files,
+    validate_filename,
+)
 from jarvis_backend.config import settings
 
 
@@ -80,3 +87,73 @@ def test_search_files_caps_at_50_results(sandbox, monkeypatch):
     result = search_files("match", str(sandbox))
     assert len(result["matches"]) == 2
     assert result["truncated"] is True
+
+
+def test_validate_filename_rejects_separators_and_dots():
+    assert validate_filename("a/b.txt") is not None
+    assert validate_filename("..") is not None
+    assert validate_filename(".") is not None
+    assert validate_filename("") is not None
+    assert validate_filename("valid_name.txt") is None
+
+
+def test_move_file_moves_into_existing_directory(sandbox):
+    result = move_file("notes.txt", "sub")
+    assert "error" not in result
+    assert not (sandbox / "notes.txt").exists()
+    assert (sandbox / "sub" / "notes.txt").exists()
+
+
+def test_move_file_with_exact_destination_path_renames_too(sandbox):
+    result = move_file("notes.txt", "sub/renamed.txt")
+    assert "error" not in result
+    assert not (sandbox / "notes.txt").exists()
+    assert (sandbox / "sub" / "renamed.txt").exists()
+
+
+def test_move_file_refuses_to_overwrite_existing_destination(sandbox):
+    (sandbox / "sub" / "notes.txt").write_text("already here")
+    result = move_file("notes.txt", "sub/notes.txt")
+    assert "error" in result
+    assert (sandbox / "notes.txt").exists()
+    assert (sandbox / "sub" / "notes.txt").read_text() == "already here"
+
+
+def test_move_file_rejects_missing_source(sandbox):
+    result = move_file("does-not-exist.txt", "sub")
+    assert "error" in result
+
+
+def test_move_file_rejects_source_outside_sandbox(sandbox):
+    result = move_file("/etc/hostname", "sub")
+    assert "error" in result
+
+
+def test_move_file_rejects_destination_outside_sandbox(sandbox):
+    result = move_file("notes.txt", "/tmp/elsewhere.txt")
+    assert "error" in result
+    assert (sandbox / "notes.txt").exists()
+
+
+def test_rename_file_renames_in_place(sandbox):
+    result = rename_file("notes.txt", "renamed.txt")
+    assert "error" not in result
+    assert not (sandbox / "notes.txt").exists()
+    assert (sandbox / "renamed.txt").exists()
+
+
+def test_rename_file_refuses_to_overwrite_existing_name(sandbox):
+    result = rename_file("notes.txt", "sub")
+    assert "error" in result
+    assert (sandbox / "notes.txt").exists()
+
+
+def test_rename_file_rejects_path_separators_in_new_name(sandbox):
+    result = rename_file("notes.txt", "../escaped.txt")
+    assert "error" in result
+    assert (sandbox / "notes.txt").exists()
+
+
+def test_rename_file_rejects_missing_source(sandbox):
+    result = rename_file("does-not-exist.txt", "renamed.txt")
+    assert "error" in result

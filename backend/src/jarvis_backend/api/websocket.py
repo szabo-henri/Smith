@@ -3,10 +3,12 @@ import json
 import logging
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from jarvis_backend.actions import audit, consent
+from jarvis_backend.actions import audit, consent, protected_files
+from jarvis_backend.actions.filesystem import validate_filename
 from jarvis_backend.actions.registry import ACTIONS, TOOLS
 from jarvis_backend.actions.sandbox import SandboxViolationError, resolve_and_validate
 from jarvis_backend.config import settings
@@ -28,6 +30,32 @@ _ACTION_REASONS = {
     "read_file": "lire des fichiers dans ce dossier",
     "search_files": "rechercher dans ce dossier",
 }
+
+# Which tool-call arguments are filesystem paths that must be sandbox-checked
+# before anything else happens — including before any confirmation card is
+# shown, per the non-negotiable "blocked before confirmation" rule.
+_PATH_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "list_directory": ("path",),
+    "read_file": ("path",),
+    "search_files": ("path",),
+    "move_file": ("source", "destination"),
+    "rename_file": ("path",),
+}
+
+# Filesystem-mutating actions: unlike reads, consent is asked fresh on every
+# single call rather than cached per-project for the rest of the session (see
+# actions/consent.py's project-authorization cache, which exists specifically
+# to avoid re-prompting for read access). This is the "Simple confirmation"
+# risk tier from docs/ARCHITECTURE.md §4 — every attempt gets its own
+# click/verbal confirm, not just the first one per folder.
+_WRITE_ACTIONS = {"move_file", "rename_file"}
+
+# The argument that names the file actually being touched/removed from its
+# current location — what actions/protected_files.py's mark is checked
+# against. For move_file that's "source" (not "destination": moving
+# something *into* a protected folder doesn't endanger the protected
+# file itself, moving something *out of*/renaming it does).
+_PRIMARY_PATH_ARG = {"move_file": "source", "rename_file": "path"}
 
 # Seeded as the first message of every connection's history — without this,
 # qwen2.5-coder:14b occasionally answers in character as "Claude, made by
@@ -62,7 +90,16 @@ async def chat_websocket(websocket: WebSocket) -> None:
     waiting for {"type": "consent_response", "granted": bool} before running the
     action — read-only actions are otherwise auto-approved once a project's been
     granted, but access to a *new* project is never assumed, and a denial is never
-    retried within the same exchange.
+    retried within the same exchange. Filesystem-mutating actions (move_file,
+    rename_file — the "Simple confirmation" risk tier) reuse this same
+    consent_request/consent_response exchange but never benefit from that
+    per-project cache: every single call gets its own fresh prompt (see
+    _WRITE_ACTIONS). If the file actually being touched (source for
+    move_file, path for rename_file — see _PRIMARY_PATH_ARG) is marked in
+    actions/protected_files.py, the same consent_request frame carries
+    `"protected": true` and a more strongly-worded reason (Phase 5's
+    "strict confirmation" tier) — the frontend renders that as a visually
+    distinct card rather than the plain one.
     """
     await websocket.accept()
     session_id = str(uuid.uuid4())
@@ -236,6 +273,32 @@ def _scrub_denied_rounds(messages: list[dict], denied_rounds: list[tuple[int, in
         del messages[index]
 
 
+async def _reject_out_of_sandbox(
+    websocket: WebSocket, name: str, arguments: dict, reason: str
+) -> tuple[dict, bool]:
+    """Refuses a tool call whose path (or, for rename_file, `new_name`)
+    resolves outside every whitelisted root — before any confirmation card
+    is ever shown, per the non-negotiable "blocked before confirmation"
+    rule. Logged as "blocked", never "denied": this is the sandbox itself
+    refusing, not a user's volitional "Refuser" on a card, and the two must
+    stay distinguishable in the audit trail (see audit.py's docstring).
+
+    Also pushes an `{"type": "action", "status": "blocked", ...}` frame
+    straight to the client — the same shape `_run_action` sends on
+    success/error — so the refusal is visible immediately and independently
+    of whatever the LLM says next about the tool result. qwen2.5-coder:14b
+    has been observed narrating a tool's JSON error as if the action had
+    actually succeeded (see CLAUDE.md's note on its degraded tool-calling
+    behavior), so the UI must not depend on the model to honestly relay a
+    refusal.
+    """
+    audit.log_action(name, arguments, "blocked", reason=reason)
+    await websocket.send_json(
+        {"type": "action", "action_name": name, "parameters": arguments, "status": "blocked", "reason": reason}
+    )
+    return {"error": reason}, False
+
+
 async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) -> tuple[dict, bool]:
     """Validates, consent-gates, runs, and audit-logs a single tool call.
 
@@ -258,20 +321,70 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
             raw_arguments = {}
     arguments = dict(raw_arguments)
 
+    if name in _PATH_ARGUMENTS:
+        # Debug visibility for path-resolution issues (see CLAUDE.md's note on
+        # qwen2.5-coder:14b's degraded tool-calling): prints the *raw*
+        # argument string exactly as the LLM produced it, before anything —
+        # sandbox check, existence check — has touched it, so a mangled path
+        # (missing '~', wrong root, wrong separator) is visible immediately
+        # instead of being indistinguishable from a correct path that simply
+        # doesn't exist.
+        print(f"[path-debug] {name} raw arguments={arguments!r}", flush=True)
+
     action = ACTIONS.get(name)
     if action is None:
         audit.log_action(name or "unknown", arguments, "error", reason="unknown action requested")
         return {"error": f"Unknown action '{name}'"}, False
 
     allowed_roots = settings.whitelisted_folders
-    path_arg = arguments.get("path", ".")
 
-    try:
-        resolved = resolve_and_validate(path_arg, allowed_roots)
-    except SandboxViolationError as exc:
-        audit.log_action(name, arguments, "denied", reason=str(exc))
-        return {"error": str(exc)}, False
+    # Every path-shaped argument this action takes must resolve inside the
+    # sandbox *before* anything else — including before a confirmation card
+    # is ever shown — so an out-of-sandbox attempt is always blocked and
+    # logged up front, never merely refused after the user already saw a
+    # prompt for it.
+    resolved_paths: dict[str, Path] = {}
+    for arg_name in _PATH_ARGUMENTS.get(name, ("path",)):
+        raw_path = arguments.get(arg_name, ".")
+        try:
+            resolved_paths[arg_name] = resolve_and_validate(raw_path, allowed_roots)
+            print(
+                f"[path-debug] {name}.{arg_name}: raw='{raw_path}' "
+                f"roots={allowed_roots} -> resolved='{resolved_paths[arg_name]}' (inside sandbox)",
+                flush=True,
+            )
+        except SandboxViolationError:
+            print(
+                f"[path-debug] {name}.{arg_name}: raw='{raw_path}' "
+                f"roots={allowed_roots} -> BLOCKED (outside every allowed root)",
+                flush=True,
+            )
+            return await _reject_out_of_sandbox(
+                websocket, name, arguments, f"Chemin hors des dossiers autorisés, action refusée : '{raw_path}'"
+            )
 
+    if name == "rename_file":
+        new_name = arguments.get("new_name", "")
+        name_error = validate_filename(new_name)
+        if name_error is not None:
+            return await _reject_out_of_sandbox(websocket, name, arguments, name_error)
+        try:
+            resolve_and_validate(str(resolved_paths["path"].parent / new_name), allowed_roots)
+        except SandboxViolationError:
+            return await _reject_out_of_sandbox(
+                websocket,
+                name,
+                arguments,
+                f"Chemin hors des dossiers autorisés, action refusée : "
+                f"'{arguments.get('path', '')}/{new_name}'",
+            )
+
+    if name in _WRITE_ACTIONS:
+        is_protected = protected_files.is_protected(resolved_paths[_PRIMARY_PATH_ARG[name]])
+        summary, reason = _describe_write_action(name, arguments, resolved_paths, allowed_roots, is_protected)
+        return await _confirm_and_run(websocket, name, arguments, action, summary, reason, is_protected)
+
+    resolved = resolved_paths["path"]
     project = consent.project_for_path(resolved, allowed_roots)
 
     if not consent.is_project_authorized(session_id, project):
@@ -296,17 +409,107 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
 
         consent.authorize_project(session_id, project)
 
+    return await _run_action(websocket, name, arguments, action)
+
+
+def _describe_write_action(
+    name: str,
+    arguments: dict,
+    resolved_paths: dict[str, Path],
+    allowed_roots: list[str],
+    is_protected: bool,
+) -> tuple[str, str]:
+    """Builds the (summary, reason) shown on a write action's confirmation
+    card — `summary` is the source → destination / ancien → nouveau nom
+    headline the card displays. `reason` is deliberately worded much more
+    strongly when `is_protected` — this is the strict-confirmation tier
+    (Phase 5), and the frontend renders it in `StrictConsentCard`, a
+    visually distinct widget rather than a recolored `ConsentCard` (see
+    that file's doc) — so the backend's own wording should carry the same
+    weight, not just the styling.
+    """
+    if name == "move_file":
+        source = consent.display_path(resolved_paths["source"], allowed_roots)
+        destination = consent.display_path(resolved_paths["destination"], allowed_roots)
+        summary = f"{source} → {destination}"
+        if is_protected:
+            return summary, (
+                f"⚠ FICHIER PROTÉGÉ : « {source} » est marqué comme important. "
+                "Le déplacer peut le rendre difficile à retrouver — confirmez uniquement "
+                "si vous êtes certain de cette action."
+            )
+        return summary, "Nemo souhaite déplacer ce fichier."
+
+    source = consent.display_path(resolved_paths["path"], allowed_roots)
+    new_name = arguments.get("new_name", "")
+    summary = f"{source} → {new_name}"
+    if is_protected:
+        return summary, (
+            f"⚠ FICHIER PROTÉGÉ : « {source} » est marqué comme important. "
+            "Le renommer peut casser ce qui en dépend — confirmez uniquement "
+            "si vous êtes certain de cette action."
+        )
+    return summary, "Nemo souhaite renommer ce fichier."
+
+
+async def _confirm_and_run(
+    websocket: WebSocket,
+    name: str,
+    arguments: dict,
+    action,
+    summary: str,
+    reason: str,
+    is_protected: bool = False,
+) -> tuple[dict, bool]:
+    """Always asks for a fresh confirmation (never reused from a prior grant)
+    before running a filesystem-mutating action — see `_WRITE_ACTIONS`. The
+    `consent_request` frame's `protected` field is what tells the frontend
+    to render `StrictConsentCard` instead of the plain `ConsentCard` — the
+    backend is the single source of truth for protection status (the
+    frontend never re-derives it), consistent with the sandbox check itself
+    never trusting anything the client/LLM claims.
+    """
+    audit.log_action(name, arguments, "awaiting_consent", reason=reason, protected=is_protected)
+    await websocket.send_json(
+        {
+            "type": "consent_request",
+            "project_path": summary,
+            "action_name": name,
+            "reason": reason,
+            "protected": is_protected,
+        }
+    )
+    decision = await websocket.receive_json()
+    granted = bool(decision.get("granted"))
+
+    if not granted:
+        audit.log_action(name, arguments, "denied", reason="user denied consent", protected=is_protected)
+        return {"error": f"L'action a été refusée par l'utilisateur ({summary})."}, True
+
+    return await _run_action(websocket, name, arguments, action, protected=is_protected)
+
+
+async def _run_action(
+    websocket: WebSocket, name: str, arguments: dict, action, protected: bool = False
+) -> tuple[dict, bool]:
     try:
         # Filesystem I/O is sync; run off the event loop so a big directory
         # search doesn't stall every other connection this server is handling.
         result = await asyncio.to_thread(action, **arguments)
     except Exception as exc:  # action implementations already trap their own errors; last resort
-        audit.log_action(name, arguments, "error", reason=str(exc))
+        audit.log_action(name, arguments, "error", reason=str(exc), protected=protected)
         return {"error": "internal error running the action"}, False
 
-    status = "error" if isinstance(result, dict) and "error" in result else "success"
-    audit.log_action(name, arguments, status)
+    error_reason = result.get("error") if isinstance(result, dict) else None
+    status = "error" if error_reason is not None else "success"
+    audit.log_action(name, arguments, status, reason=error_reason, protected=protected)
     await websocket.send_json(
-        {"type": "action", "action_name": name, "parameters": arguments, "status": status}
+        {
+            "type": "action",
+            "action_name": name,
+            "parameters": arguments,
+            "status": status,
+            "reason": error_reason,
+        }
     )
     return result, False

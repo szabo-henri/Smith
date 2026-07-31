@@ -41,6 +41,23 @@ class _ConsentCardState extends State<ConsentCard> {
     widget.onDecision(granted);
   }
 
+  /// Read-only actions grant per-folder access ("Accès demandé"), so
+  /// [projectPath] is a folder. Filesystem-mutating actions (move_file,
+  /// rename_file — see backend/api/websocket.py's _WRITE_ACTIONS, never
+  /// cached like folder access) instead pack a "source → destination" or
+  /// "ancien → nouveau nom" summary into that same field, so the label needs
+  /// to name the actual operation instead of implying folder access.
+  String get _label {
+    switch (widget.actionName) {
+      case 'move_file':
+        return 'Déplacement demandé : ${widget.projectPath}';
+      case 'rename_file':
+        return 'Renommage demandé : ${widget.projectPath}';
+      default:
+        return 'Accès demandé : ${widget.projectPath}';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Card(
@@ -72,7 +89,7 @@ class _ConsentCardState extends State<ConsentCard> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Accès demandé : ${widget.projectPath}',
+                    _label,
                     style: AppTheme.textTheme.titleSmall,
                   ),
                 ),

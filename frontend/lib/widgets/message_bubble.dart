@@ -40,6 +40,36 @@ class _MessageBubbleState extends State<MessageBubble> {
     final message = widget.message;
     final isUser = message.role == ChatRole.user;
 
+    if (message.role == ChatRole.system) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppTheme.surface,
+            border: Border.all(color: AppTheme.alert, width: 1.2),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('⚠',
+                  style: AppTheme.textTheme.bodyMedium
+                      ?.copyWith(color: AppTheme.alert)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message.content,
+                  style: AppTheme.textTheme.bodyMedium
+                      ?.copyWith(color: AppTheme.alert),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     if (isUser) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),

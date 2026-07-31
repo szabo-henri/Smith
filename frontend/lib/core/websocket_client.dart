@@ -37,11 +37,42 @@ class ConsentRequestEvent extends ChatEvent {
     required this.projectPath,
     required this.actionName,
     required this.reason,
+    this.protected = false,
   });
 
   final String projectPath;
   final String actionName;
   final String reason;
+
+  /// True when the file actually being touched is marked "important" in
+  /// the backend's protected-files table (Phase 5) — [ChatScreen] renders
+  /// `StrictConsentCard` instead of the plain `ConsentCard` when this is
+  /// set. Defaults to false so an older-shaped frame (or a plain read-access
+  /// `consent_request`, which never carries this field at all) still parses
+  /// as an ordinary request.
+  final bool protected;
+}
+
+/// Sent once a tool call has actually been decided — run, refused by the
+/// sandbox before any confirmation card was shown, or failed at execution
+/// (`status`: "success" | "error" | "blocked"). Unlike every other event
+/// here, this isn't needed to drive the turn forward (the server doesn't
+/// wait on a reply to it) — it exists purely so the UI has a
+/// direct, LLM-independent signal for a refused/failed action instead of
+/// relying on the model's own streamed text to describe what happened.
+/// qwen2.5-coder:14b has been observed narrating a blocked tool's JSON
+/// error as if the action had succeeded, so that text can't be trusted
+/// alone (see docs/CLAUDE.md's note on its degraded tool-calling behavior).
+class ActionResultEvent extends ChatEvent {
+  const ActionResultEvent({
+    required this.actionName,
+    required this.status,
+    this.reason,
+  });
+
+  final String actionName;
+  final String status;
+  final String? reason;
 }
 
 /// Wraps the raw connection to JARVIS's /ws/chat endpoint: sends
@@ -103,6 +134,15 @@ class WebSocketClient {
               projectPath: decoded['project_path'] as String? ?? '',
               actionName: decoded['action_name'] as String? ?? '',
               reason: decoded['reason'] as String? ?? '',
+              protected: decoded['protected'] as bool? ?? false,
+            ),
+          );
+        case 'action':
+          _eventController.add(
+            ActionResultEvent(
+              actionName: decoded['action_name'] as String? ?? '',
+              status: decoded['status'] as String? ?? '',
+              reason: decoded['reason'] as String?,
             ),
           );
       }
