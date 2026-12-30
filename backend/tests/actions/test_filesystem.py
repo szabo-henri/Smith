@@ -157,3 +157,27 @@ def test_rename_file_rejects_path_separators_in_new_name(sandbox):
 def test_rename_file_rejects_missing_source(sandbox):
     result = rename_file("does-not-exist.txt", "renamed.txt")
     assert "error" in result
+
+
+@pytest.fixture
+def link_to_outside(sandbox, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "secret.txt").write_text("TOPSECRET")
+    (sandbox / "link.txt").symlink_to(outside / "secret.txt")
+    (sandbox / "linkdir").symlink_to(outside, target_is_directory=True)
+    return sandbox
+
+
+def test_search_files_does_not_follow_links_out_of_the_sandbox(link_to_outside):
+    assert search_files("TOPSECRET")["matches"] == []
+    assert search_files("secret")["matches"] == []
+
+
+def test_list_directory_does_not_describe_the_target_of_an_outside_link(link_to_outside):
+    entries = {e["name"]: e for e in list_directory(str(link_to_outside))["entries"]}
+    assert entries["linkdir"]["type"] == "file"
+    assert entries["link.txt"]["size_bytes"] == (link_to_outside / "link.txt").lstat().st_size
+
+
+def test_read_file_rejects_a_link_out_of_the_sandbox(link_to_outside):
+    assert "error" in read_file("link.txt")

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **JARVIS** is a local-first, security-first personal AI assistant: a Python/FastAPI backend talking to a local Ollama LLM over a streaming WebSocket, with a Flutter desktop (Linux) UI. It replaces an earlier abandoned project called `smith_assistant`, and is unrelated to the author's other project "Smith" (a hand-tracking window manager) — the shared repo name is a coincidence.
 
-Full vision, planned stack, and phase breakdown live in `docs/ARCHITECTURE.md`; `docs/CONTEXT_PROMPT.md` is a paste-in summary for starting new chats about the project. Read `docs/ARCHITECTURE.md` before making architectural decisions — the security model in particular (below) is treated as non-negotiable there.
+Full vision, planned stack, and phase breakdown live in `docs/ARCHITECTURE.md`. Read `docs/ARCHITECTURE.md` before making architectural decisions — the security model in particular (below) is treated as non-negotiable there.
 
 **Status**: Phases 0–2 are done. Phase 3 (long-term memory) has its foundations built and validated — entity/relation extraction, storage, and a full-screen force-directed knowledge graph UI all work end-to-end — but recall isn't wired into live chat yet (`memory/query.py` is read-only retrieval groundwork, not yet called from the chat path). Phase 4 (voice) is done for a single-turn shape: STT (`audio/stt.py`, faster-whisper/GPU, `/ws/voice`, the `[VOICE]` dictation button) and TTS (`audio/tts.py`, XTTS-v2/GPU, `/ws/tts`) are both wired end-to-end into a full spoken exchange via the `[PARLER]` button — record → transcribe → auto-send through the normal `/ws/chat` turn → hear the reply spoken aloud, then back to idle (not a continuous listen-loop).
 
