@@ -1,4 +1,4 @@
-# JARVIS — Architecture du projet
+# Smith — Architecture du projet
 
 > Assistant IA personnel, local-first, sécurisé. Remplace le projet `smith_assistant`.
 > Auteur : Henri (STI2D) — Ubuntu, RTX 5080, Intel Core Ultra 9.
@@ -94,15 +94,10 @@ Orchestrateur Python (FastAPI)
 **Phase 6 — Automatisation**
 - Tâches planifiées / déclenchées par événements.
 
-## 6. Ce qu'on abandonne de `smith_assistant`
-
-- Le nom (collision avec le projet Smith existant, hand-tracking window manager — projet différent, pas de fusion prévue).
-- Le code Flutter existant (`lib/main.dart`) sera revu à la Phase 0/1 — probablement repris partiellement plutôt que jeté entièrement, à évaluer.
-
-## 7. Questions ouvertes
+## 6. Questions ouvertes
 
 Tranchées depuis la Phase 0 :
-- Nom définitif : **JARVIS**.
+- Nom définitif : **Smith** (le code garde `jarvis_backend`).
 - Dossiers whitelistés par défaut : `~/Documents/Smith` (le repo lui-même) — à étendre plus tard si besoin.
 - Format des logs d'audit : **SQLite dédié** (`jarvis_audit.db`).
 - Piper vs XTTS pour le TTS : **XTTS-v2** (plus naturel, latence acceptable sur RTX 5080 — synthèse ~0.7s pour ~3s d'audio).

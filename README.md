@@ -1,4 +1,4 @@
-# JARVIS
+# Smith
 
 A personal AI assistant that runs entirely on my own machine. It chats by text
 or voice through a local [Ollama](https://ollama.com) model, can read and

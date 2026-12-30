@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this project is
 
-**JARVIS** is a local-first, security-first personal AI assistant: a Python/FastAPI backend talking to a local Ollama LLM over a streaming WebSocket, with a Flutter desktop (Linux) UI. It replaces an earlier abandoned project called `smith_assistant`, and is unrelated to the author's other project "Smith" (a hand-tracking window manager) — the shared repo name is a coincidence.
+**Smith** (formerly JARVIS, still the name of the Python package and env prefix) is a local-first, security-first personal AI assistant: a Python/FastAPI backend talking to a local Ollama LLM over a streaming WebSocket, with a Flutter desktop (Linux) UI.
 
 Full vision, planned stack, and phase breakdown live in `docs/ARCHITECTURE.md`. Read `docs/ARCHITECTURE.md` before making architectural decisions — the security model in particular (below) is treated as non-negotiable there.
 
