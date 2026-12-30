@@ -1,9 +1,13 @@
 import fnmatch
+import logging
 import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 
 from jarvis_backend.actions.sandbox import SandboxViolationError, resolve_and_validate
 from jarvis_backend.config import settings
+
+logger = logging.getLogger(__name__)
 
 MAX_READ_FILE_BYTES = 1_000_000
 MAX_SEARCH_RESULTS = 50
@@ -26,6 +30,15 @@ def _allowed_roots() -> list[str]:
     return settings.whitelisted_folders
 
 
+def _is_inside_sandbox(path: Path) -> bool:
+    """False for a symlink (found while walking a folder) that points outside."""
+    try:
+        resolve_and_validate(str(path), _allowed_roots())
+    except (SandboxViolationError, OSError, RuntimeError):
+        return False
+    return True
+
+
 def list_directory(path: str) -> dict:
     """List a directory's immediate contents: name, type, size, mtime."""
     try:
@@ -46,13 +59,15 @@ def list_directory(path: str) -> dict:
     entries = []
     for entry in children:
         try:
-            stat = entry.stat()
+            # A link pointing outside is listed, but its target stays private.
+            escapes = entry.is_symlink() and not _is_inside_sandbox(entry)
+            stat = entry.lstat() if escapes else entry.stat()
         except OSError:
             continue
         entries.append(
             {
                 "name": entry.name,
-                "type": "directory" if entry.is_dir() else "file",
+                "type": "directory" if not escapes and entry.is_dir() else "file",
                 "size_bytes": stat.st_size,
                 "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
             }
@@ -121,7 +136,7 @@ def search_files(query: str, path: str = ".") -> dict:
     for candidate in candidates:
         if len(matches) >= MAX_SEARCH_RESULTS:
             break
-        if not candidate.is_file():
+        if not _is_inside_sandbox(candidate) or not candidate.is_file():
             continue
 
         if _filename_matches(candidate.name, query, is_glob):
@@ -175,10 +190,9 @@ def move_file(source: str, destination: str) -> dict:
     except SandboxViolationError as exc:
         return {"error": str(exc)}
 
-    print(
+    logger.debug(
         f"[path-debug] move_file: source raw='{source}' -> '{source_path}' "
-        f"(exists={source_path.exists()}); destination raw='{destination}' -> '{destination_path}'",
-        flush=True,
+        f"(exists={source_path.exists()}); destination raw='{destination}' -> '{destination_path}'"
     )
 
     if not source_path.exists():
@@ -207,10 +221,9 @@ def rename_file(path: str, new_name: str) -> dict:
     except SandboxViolationError as exc:
         return {"error": str(exc)}
 
-    print(
+    logger.debug(
         f"[path-debug] rename_file: path raw='{path}' -> '{target}' (exists={target.exists()}); "
-        f"new_name='{new_name}'",
-        flush=True,
+        f"new_name='{new_name}'"
     )
 
     if not target.exists():

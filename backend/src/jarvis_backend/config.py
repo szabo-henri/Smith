@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
 
+    # Accepted "Host" header names, see security.py.
+    allowed_hosts: list[str] = ["127.0.0.1", "localhost", "::1"]
+
     ollama_url: str = "http://localhost:11434"
 
     # Filesystem sandboxing: every path an action touches must resolve inside

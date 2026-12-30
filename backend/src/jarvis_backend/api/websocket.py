@@ -329,7 +329,7 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
         # (missing '~', wrong root, wrong separator) is visible immediately
         # instead of being indistinguishable from a correct path that simply
         # doesn't exist.
-        print(f"[path-debug] {name} raw arguments={arguments!r}", flush=True)
+        logger.debug(f"[path-debug] {name} raw arguments={arguments!r}")
 
     action = ACTIONS.get(name)
     if action is None:
@@ -348,16 +348,14 @@ async def _execute_tool_call(websocket: WebSocket, call: dict, session_id: str) 
         raw_path = arguments.get(arg_name, ".")
         try:
             resolved_paths[arg_name] = resolve_and_validate(raw_path, allowed_roots)
-            print(
+            logger.debug(
                 f"[path-debug] {name}.{arg_name}: raw='{raw_path}' "
-                f"roots={allowed_roots} -> resolved='{resolved_paths[arg_name]}' (inside sandbox)",
-                flush=True,
+                f"roots={allowed_roots} -> resolved='{resolved_paths[arg_name]}' (inside sandbox)"
             )
         except SandboxViolationError:
-            print(
+            logger.debug(
                 f"[path-debug] {name}.{arg_name}: raw='{raw_path}' "
-                f"roots={allowed_roots} -> BLOCKED (outside every allowed root)",
-                flush=True,
+                f"roots={allowed_roots} -> BLOCKED (outside every allowed root)"
             )
             return await _reject_out_of_sandbox(
                 websocket, name, arguments, f"Chemin hors des dossiers autorisés, action refusée : '{raw_path}'"
